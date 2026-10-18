@@ -69,6 +69,20 @@ impl Disk {
         self.trim()?;
         Ok(())
     }
+    pub fn verify_writable(&mut self) -> io::Result<()> {
+        self.init()?;
+        // A readable, pre-existing README does not prove directory writability.
+        // Only workers call this, under the cache's I/O mutex.
+        let probe = self.directory.join(format!(
+            "write-probe-{}.tmp",
+            mrtklib_egui_supervisor::generate_token()
+        ));
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)?;
+        fs::remove_file(probe)
+    }
     fn path(&self, template: &str, tile: super::Tile) -> PathBuf {
         let hash = format!("{:x}", Sha256::digest(template.as_bytes()));
         let extension = if template

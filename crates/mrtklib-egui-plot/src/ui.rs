@@ -1978,7 +1978,7 @@ impl PlotApp {
         let cursor_time = self.cursor_time();
         let fixes = self.fixes();
         let current = self.current_sample();
-        let map_origin = (kind == 0 && self.controller.settings.map && !o.tile_url.is_empty())
+        let map_origin = (kind == 0 && self.controller.settings.map && !o.map_url().is_empty())
             .then(|| self.controller.absolute_origin().ok())
             .flatten();
         let show_grid = kind != 0 || self.controller.settings.show_grid;

@@ -809,7 +809,8 @@ References prefixed `rtktrace/` use the `hal1278/rtktrace` repository at commit 
   Responses are limited to 4 MiB and decoded images to 1024×1024 and a 16 MiB allocation limit.
   The texture cache retains up to 256 textures and preserves the visible working set during LRU eviction.
   Failed and missing tile IDs are retained for the current configuration rather than retried on repaint or navigation.
-  Changing map configuration, Reload or Clear resets the texture cache and permits retry; obsolete arrivals are discarded.
+  Changing map configuration, Reload or Clear resets textures and permits retry subject to the independent validation history; obsolete arrivals are discarded only from the display.
+  Successful requests retain their validation history and write their cacheable body and metadata even if navigation or a reset made the tile invisible before the response arrived.
   HTTP errors use fixed categories, status codes or I/O error kinds, never arbitrary URLs, headers or payloads.
   Distinct errors appear once in Plot information and remain until Clear like other diagnostics.
 - The disk cache defaults on with a 500 MB total tile-and-metadata size cap.
@@ -818,7 +819,10 @@ References prefixed `rtktrace/` use the `hal1278/rtktrace` repository at commit 
   Plain files avoid a database dependency and retain expired bodies and validators for conditional requests.
   The private HTTP policy supplies freshness decisions, conditional ETag/Last-Modified request headers and matching-body decisions and header replacement after a 304.
   Cache-Control max-age takes precedence over Expires, and Age remains part of response age.
-  Two narrow adapters address gaps in `http-cache-semantics` without replacing its policy decisions.
+  Narrow adapters address gaps in `http-cache-semantics` without replacing its policy decisions.
+  Cache-Control directive names are normalized to lower case before policy construction and 304 processing, preserving directive values except numeric delta-seconds saturation.
+  Age and numeric cache directive deltas saturate at RFC 9111 section 1.2.2's 2147483648-second overflow sentinel before reaching the library, preventing untrusted server values from overflowing its age arithmetic on the UI thread.
+  Policies loaded from older sidecars are rebuilt from normalized headers on a worker before evaluation or publication to the UI.
   Response delay is measured from sending the request through receipt of response headers and persisted with the tile; the policy's evaluation clock advances by that exact duration, including fractions of a second, so freshness and stale-while-revalidate include transit as well as resident time.
   After the library accepts a 304's validators and replaces existing stored headers, newly introduced end-to-end headers are added while its body-header exclusions and HTTP connection-field exclusions are preserved.
   The rebuilt policy applies new Expires, Cache-Control and Vary fields, and the refreshed sidecar retains the old body and fetch time.
@@ -828,17 +832,27 @@ References prefixed `rtktrace/` use the `hal1278/rtktrace` repository at commit 
   This matches OpenStreetMap's documented fallback duration without replacing explicit server expiry information.
   `http-cache-semantics` does not support RFC 5861 stale-while-revalidate, so that extension is implemented around its policy: matching stale tiles are drawn during the advertised window while a visible-only revalidation runs.
   No-cache, no-store and must-revalidate prohibit that stale reuse.
-  Revalidation starts no more than once per max-age interval since the last successful fetch or validation, independently of Age; zero-length intervals have a one-second minimum scheduling delay.
-  This cooldown never resets Age or makes an expired response fresh: if stale reuse is forbidden, the tile remains absent until validation is allowed.
+  Request scheduling uses the server's max-age lifetime, otherwise its Expires lifetime, otherwise the no-expiry setting, independently of Age and cache-reuse prohibitions such as no-cache.
+  Every interval has a minimum of 334 ms, derived from the provider rate limit, including max-age=0.
+  A bounded history of 8192 URL-template/tile validation timestamps and intervals lives independently of textures and bodies for the running session and survives navigation, texture eviction and in-memory resets.
+  Active history entries are never evicted to admit new requests: if the history is full, requests for new tiles wait until an entry expires.
+  Successful responses just fetched are displayed in the current visible view even with no-store or no-cache; cache-reuse rules apply when returning to a tile after it leaves that view.
+  No-store bodies are discarded when their current presentation ends and are never written to the disk cache.
+  The cooldown never resets Age or makes a response fresh: when entering a view, a stored tile forbidden for reuse remains absent until validation is allowed.
   Freshness and validation design references are [RFC 9111](https://www.rfc-editor.org/rfc/rfc9111.html) and [RFC 5861](https://www.rfc-editor.org/rfc/rfc5861.html).
 - The cache directory setting is empty by default, resolving to `<settings directory>/<executable file stem>-map-cache` using the same stem as `<stem>.json`.
   Relative custom directories resolve against the settings directory; there is no cache-specific environment variable or alternative directory.
   The folder picker uses the shared native-dialog worker.
   Creating or writing the directory fails visibly in Plot information and disables disk use for that configuration; there is no silent location fallback.
+  OpenStreetMap requests stop when the required disk cache cannot be initialized or written, while GSI and Custom may continue fetching without disk caching.
+  Before an OpenStreetMap worker can request tiles, it verifies directory writability; the final request gate also checks whether another worker has disabled that cache.
   The directory contains a short README.txt identifying mrtklib-egui-plot's disposable map cache and explaining that visible tiles are fetched again.
   All cache reads, writes, size scans, eviction and clearing run off the UI thread.
   Visible texture use updates disk LRU metadata in worker batches, at most once per 30 seconds.
   Exceeding the cap removes the least recently used body/metadata pairs; Clear cache removes cache tile pairs and preserves unrelated files.
+  Clear cache removes textures and bodies but retains the running session's bounded validation history, so clearing cannot cause a burst of repeat requests before their existing intervals expire.
+  Requests already in flight still record successful validation after Clear cache, while their bodies are not written back into the cleared cache.
+  This body-free history is held in memory, is excluded from the disk size cap, and ends when Plot exits; surviving sidecars supply validation times on the next launch.
   Options shows the resolved path and current measured size once Map has activated the cache, with a Clear cache action for that path.
 - Tile HTTPS uses `rustls` with the `ring` provider and `rustls-native-certs` for operating-system roots; certificate verification remains enabled.
   `ureq` defaults, bundled roots, compression and image formats other than PNG/JPEG are disabled.

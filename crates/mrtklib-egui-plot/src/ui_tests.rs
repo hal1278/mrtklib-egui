@@ -1944,6 +1944,59 @@ fn map_requires_url_absolute_data_and_valid_origin() {
 }
 
 #[test]
+fn preset_maps_draw_tiles_with_empty_custom_url_against_localhost() {
+    use crate::map_presets::Preset;
+    use std::sync::atomic::Ordering;
+    for preset in [Preset::OpenStreetMap, Preset::GsiPale] {
+        let server = crate::map::tests::Server::new();
+        let directory = std::env::temp_dir().join(format!(
+            "plot-preset-drawing-{}",
+            mrtklib_egui_supervisor::generate_token()
+        ));
+        let mut c = Controller::fixture(crate::reader::synthetic());
+        c.settings.options.tile_preset = preset;
+        c.settings.options.cache_directory = directory.to_string_lossy().into_owned();
+        c.settings.options.map_notice_seen = true;
+        c.settings.options.show_map_notice = false;
+        assert!(c.settings.options.tile_url.is_empty());
+        assert_eq!(c.settings.options.map_url(), preset.url());
+        let mut h = harness_with_controller(c);
+        // Override only transport; preset selection, URL gate, attribution,
+        // cache namespace and the default OSM cache requirement remain real.
+        h.state_mut().tiles.test_url = Some(server.url.clone());
+        h.get_by_label("Map").click();
+        h.run();
+        let ctx = h.ctx.clone();
+        crate::map::tests::wait(&mut h.state_mut().tiles, &ctx);
+        h.run();
+        assert!(server.requests.load(Ordering::SeqCst) > 0);
+        let zoom = h.state().tiles.drawn_zoom.expect("preset tiles were drawn");
+        assert!(
+            h.query_by_label(&preset.attribution_rule().at_zoom(zoom))
+                .is_some()
+        );
+        fn has_tile_mesh(shape: &egui::Shape) -> bool {
+            match shape {
+                egui::Shape::Mesh(mesh) => mesh.texture_id != egui::TextureId::default(),
+                egui::Shape::Vec(shapes) => shapes.iter().any(has_tile_mesh),
+                _ => false,
+            }
+        }
+        assert!(
+            h.output()
+                .shapes
+                .iter()
+                .any(|shape| has_tile_mesh(&shape.shape))
+        );
+        assert!(h.state().tiles.errors.is_empty());
+        h.get_by_label("Map").click();
+        h.run();
+        crate::map::tests::wait(&mut h.state_mut().tiles, &ctx);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[test]
 fn map_draws_attribution_only_when_enabled_and_retains_preference() {
     let server = crate::map::tests::Server::new();
     let mut c = Controller::fixture(crate::reader::synthetic());

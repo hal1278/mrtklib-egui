@@ -4,6 +4,80 @@ use http::{Request, Response};
 use http_cache_semantics::{BeforeRequest, CacheOptions, CachePolicy};
 use std::time::{Duration, SystemTime};
 
+// RFC 9111 section 1.2.2's overflow sentinel. Bounding deltas before handing
+// them to the dependency also leaves room for response delay and resident age.
+const MAX_DELTA: u64 = 1 << 31;
+fn delta(value: &str) -> Option<u64> {
+    let value = value.trim().trim_matches('"');
+    if value.is_empty() || !value.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some(value.parse::<u64>().unwrap_or(MAX_DELTA).min(MAX_DELTA))
+}
+fn directives(value: &str) -> Vec<&str> {
+    let (mut quoted, mut escaped, mut start) = (false, false, 0);
+    let mut parts = Vec::new();
+    for (i, c) in value.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if quoted && c == '\\' {
+            escaped = true;
+        } else if c == '"' {
+            quoted = !quoted;
+        } else if c == ',' && !quoted {
+            parts.push(&value[start..i]);
+            start = i + 1;
+        }
+    }
+    parts.push(&value[start..]);
+    parts
+}
+fn normalized(headers: &[(String, String)]) -> Vec<(String, String)> {
+    headers
+        .iter()
+        .map(|(name, value)| {
+            let value = if name.eq_ignore_ascii_case("age") {
+                delta(value).map_or_else(|| value.clone(), |v| v.to_string())
+            } else if name.eq_ignore_ascii_case("cache-control") {
+                directives(value)
+                    .into_iter()
+                    .map(|part| {
+                        let (name, value) = part
+                            .trim()
+                            .split_once('=')
+                            .map_or((part.trim(), None), |(k, v)| (k.trim(), Some(v)));
+                        let name = name.to_ascii_lowercase();
+                        match value {
+                            Some(value)
+                                if matches!(
+                                    name.as_str(),
+                                    "max-age"
+                                        | "s-maxage"
+                                        | "min-fresh"
+                                        | "max-stale"
+                                        | "stale-while-revalidate"
+                                        | "stale-if-error"
+                                ) =>
+                            {
+                                delta(value).map_or_else(
+                                    || format!("{name}={value}"),
+                                    |v| format!("{name}={v}"),
+                                )
+                            }
+                            Some(value) => format!("{name}={value}"),
+                            None => name,
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            } else {
+                value.clone()
+            };
+            (name.clone(), value)
+        })
+        .collect()
+}
+
 pub(super) fn request(url: &str) -> Result<Request<()>, String> {
     Request::get(url)
         .header("user-agent", super::USER_AGENT)
@@ -22,7 +96,7 @@ pub(super) fn directive(headers: &[(String, String)], name: &str) -> Option<Stri
     let values: Vec<_> = headers
         .iter()
         .filter(|(k, _)| k.eq_ignore_ascii_case("cache-control"))
-        .flat_map(|(_, v)| v.split(','))
+        .flat_map(|(_, v)| directives(v))
         .filter_map(|v| {
             let (k, value) = v.trim().split_once('=').unwrap_or((v.trim(), ""));
             k.eq_ignore_ascii_case(name)
@@ -40,7 +114,7 @@ fn has_directive(headers: &[(String, String)], name: &str) -> bool {
         .iter()
         .filter(|(k, _)| k.eq_ignore_ascii_case("cache-control"))
         .any(|(_, v)| {
-            v.split(',').any(|v| {
+            directives(v).into_iter().any(|v| {
                 v.trim()
                     .split('=')
                     .next()
@@ -50,10 +124,10 @@ fn has_directive(headers: &[(String, String)], name: &str) -> bool {
 }
 fn response(headers: &[(String, String)], days: u32) -> Response<()> {
     let mut response = Response::new(());
-    for (k, v) in headers {
+    for (k, v) in normalized(headers) {
         if let (Ok(k), Ok(v)) = (
             http::header::HeaderName::from_bytes(k.as_bytes()),
-            http::HeaderValue::from_str(v),
+            http::HeaderValue::from_str(&v),
         ) {
             response.headers_mut().append(k, v);
         }
@@ -86,11 +160,13 @@ pub(super) fn metadata<B>(
     days: u32,
     response_delay: Duration,
 ) -> Metadata {
-    let headers = response
-        .headers()
-        .iter()
-        .filter_map(|(k, v)| v.to_str().ok().map(|v| (k.to_string(), v.to_owned())))
-        .collect::<Vec<_>>();
+    let headers = normalized(
+        &response
+            .headers()
+            .iter()
+            .filter_map(|(k, v)| v.to_str().ok().map(|v| (k.to_string(), v.to_owned())))
+            .collect::<Vec<_>>(),
+    );
     Metadata {
         policy: CachePolicy::new_options(request, &self::response(&headers, days), now, options()),
         headers,
@@ -111,6 +187,28 @@ pub(super) fn revalidated(
     response_delay: Duration,
 ) -> Result<Metadata, String> {
     let mut response = response.clone();
+    let safe = normalized(
+        &response
+            .headers()
+            .iter()
+            .filter_map(|(k, v)| v.to_str().ok().map(|v| (k.to_string(), v.to_owned())))
+            .collect::<Vec<_>>(),
+    );
+    // Do not introduce the fallback directive into a 304's stored headers.
+    for name in ["age", "cache-control"] {
+        if response.headers().contains_key(name) {
+            response.headers_mut().remove(name);
+            for (_, value) in safe
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+            {
+                response.headers_mut().append(
+                    http::header::HeaderName::from_static(name),
+                    value.parse().map_err(|_| "invalid tile headers")?,
+                );
+            }
+        }
+    }
     // A validating response without Age starts at zero; do not inherit the old
     // CDN Age merely because the dependency replaces only supplied headers.
     if !response.headers().contains_key("age") {
@@ -189,29 +287,22 @@ impl Metadata {
     // Advancing its evaluation clock adds the exact measured delay, including
     // subsecond time, without resetting server Age or duplicating freshness logic.
     fn policy_time(&self, now: SystemTime) -> SystemTime {
-        now + self.response_delay
+        now.checked_add(self.response_delay.min(Duration::from_secs(MAX_DELTA)))
+            .unwrap_or(now)
     }
     pub fn before_request(&self, request: &Request<()>, now: SystemTime) -> BeforeRequest {
         self.policy.before_request(request, self.policy_time(now))
     }
     pub fn refresh_fallback(&mut self, request: &Request<()>, days: u32) {
-        if !has_directive(&self.headers, "max-age")
-            && !self
-                .headers
-                .iter()
-                .any(|(name, _)| name.eq_ignore_ascii_case("expires"))
-            && !matches!(
-                self.before_request(request, self.validated),
-                BeforeRequest::Stale { matches: false, .. }
-            )
-        {
-            self.policy = CachePolicy::new_options(
-                request,
-                &response(&self.headers, days),
-                self.validated,
-                options(),
-            );
-        }
+        // Rebuild even old serialized policies before any evaluation: their
+        // original server headers may predate the input-saturation adapter.
+        self.headers = normalized(&self.headers);
+        self.policy = CachePolicy::new_options(
+            request,
+            &response(&self.headers, days),
+            self.validated,
+            options(),
+        );
     }
     /// Age is never reset to implement the validation cooldown.
     pub fn usable(&self, request: &Request<()>, now: SystemTime, days: u32) -> bool {
@@ -249,14 +340,28 @@ impl Metadata {
             && matches!(self.before_request(request, now), BeforeRequest::Fresh(_))
     }
     pub fn lifetime(&self, request: &Request<()>, days: u32) -> Duration {
-        let mut response = response(&self.headers, days);
-        response.headers_mut().remove("age");
+        if let Some(value) = directive(&self.headers, "max-age") {
+            return Duration::from_secs(delta(&value).unwrap_or(0));
+        }
+        // Scheduling is independent of reuse prohibitions (notably no-cache).
+        let headers = self
+            .headers
+            .iter()
+            .filter(|(name, _)| {
+                name.eq_ignore_ascii_case("date") || name.eq_ignore_ascii_case("expires")
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let response = response(&headers, days);
         CachePolicy::new_options(request, &response, self.validated, options())
             .time_to_live(self.validated)
     }
     pub fn may_validate(&self, request: &Request<()>, now: SystemTime, days: u32) -> bool {
         now.duration_since(self.validated).unwrap_or_default()
-            >= self.lifetime(request, days).max(Duration::from_secs(1))
+            >= self.validation_interval(request, days)
+    }
+    pub fn validation_interval(&self, request: &Request<()>, days: u32) -> Duration {
+        self.lifetime(request, days).max(super::REQUEST_INTERVAL)
     }
     pub fn wake_after(&self, request: &Request<()>, now: SystemTime, days: u32) -> Duration {
         if self.fresh(request, now) {
@@ -264,10 +369,9 @@ impl Metadata {
                 .time_to_live(self.policy_time(now))
                 .max(Duration::from_millis(1))
         } else {
-            self.lifetime(request, days)
-                .max(Duration::from_secs(1))
+            self.validation_interval(request, days)
                 .saturating_sub(now.duration_since(self.validated).unwrap_or_default())
-                .max(Duration::from_millis(334))
+                .max(super::REQUEST_INTERVAL)
         }
     }
 }
@@ -287,6 +391,128 @@ mod tests {
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_577_836_800);
         let metadata = metadata(&request, &response, now, days, Duration::ZERO);
         (request, metadata, now)
+    }
+    #[test]
+    fn untrusted_deltas_saturate_and_directive_names_are_case_insensitive() {
+        let (request, metadata, now) = sample(
+            &[
+                ("cache-control", "Max-Age=60"),
+                ("age", "18446744073709551615"),
+            ],
+            7,
+        );
+        for delay in [0, 1, 60, MAX_DELTA] {
+            let later = now + Duration::from_secs(delay);
+            assert!(!metadata.fresh(&request, later));
+            assert!(!metadata.usable(&request, later, 7));
+            metadata.wake_after(&request, later, 7);
+        }
+        assert_eq!(
+            metadata.headers.iter().find(|(k, _)| k == "age").unwrap().1,
+            MAX_DELTA.to_string()
+        );
+        for (control, storable, fresh) in [
+            ("No-Store, Max-Age=60", false, false),
+            ("No-Cache, Max-Age=60", true, false),
+            ("Max-Age=60", true, true),
+        ] {
+            let (request, metadata, now) = sample(&[("cache-control", control)], 7);
+            assert_eq!(metadata.policy.is_storable(), storable);
+            assert_eq!(metadata.fresh(&request, now), fresh);
+            assert_eq!(metadata.usable(&request, now, 7), fresh);
+            assert_eq!(
+                metadata.validation_interval(&request, 7),
+                Duration::from_secs(60)
+            );
+            assert!(!metadata.may_validate(&request, now + Duration::from_secs(59), 7));
+            assert!(metadata.may_validate(&request, now + Duration::from_secs(60), 7));
+        }
+        let headers = normalized(&[(
+            "cache-control".into(),
+            "No-Cache=\"X-Mixed, Y-Case\", Ext=KeepCase, Max-Age=999999999999999999999999999"
+                .into(),
+        )]);
+        assert_eq!(
+            headers[0].1,
+            "no-cache=\"X-Mixed, Y-Case\", ext=KeepCase, max-age=2147483648"
+        );
+    }
+    #[test]
+    fn old_sidecars_and_304_headers_are_sanitized_before_policy_evaluation() {
+        let (request, mut old, now) =
+            sample(&[("cache-control", "max-age=0"), ("etag", "\"tile\"")], 7);
+        let unsafe_response = Response::builder()
+            .header("age", u64::MAX.to_string())
+            .header("cache-control", "Max-Age=60")
+            .header("etag", "\"tile\"")
+            .body(())
+            .unwrap();
+        // Model a sidecar written before input normalization was introduced.
+        old.policy = CachePolicy::new_options(&request, &unsafe_response, now, options());
+        old.headers = unsafe_response
+            .headers()
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_str().unwrap().to_owned()))
+            .collect();
+        let mut loaded: Metadata =
+            serde_json::from_slice(&serde_json::to_vec(&old).unwrap()).unwrap();
+        loaded.refresh_fallback(&request, 7);
+        assert!(!loaded.fresh(&request, now + Duration::from_secs(2)));
+        let response = Response::builder()
+            .status(304)
+            .header("etag", "\"tile\"")
+            .header("age", u64::MAX.to_string())
+            .header("cache-control", "No-Cache, Max-Age=60")
+            .body(())
+            .unwrap();
+        let updated = revalidated(
+            &loaded,
+            &request,
+            &response,
+            now + Duration::from_secs(3),
+            7,
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert!(!updated.fresh(&request, now + Duration::from_secs(5)));
+        assert!(!updated.usable(&request, now + Duration::from_secs(5), 7));
+        assert_eq!(
+            updated.validation_interval(&request, 7),
+            Duration::from_secs(60)
+        );
+    }
+    #[test]
+    fn validation_interval_uses_lifetime_independently_of_reuse() {
+        for (headers, days, interval) in [
+            (
+                vec![("cache-control", "no-cache, max-age=60")],
+                7,
+                Duration::from_secs(60),
+            ),
+            (
+                vec![("cache-control", "max-age=0")],
+                7,
+                super::super::REQUEST_INTERVAL,
+            ),
+            (
+                vec![("cache-control", "no-cache")],
+                7,
+                Duration::from_secs(604800),
+            ),
+            (
+                vec![
+                    ("cache-control", "no-cache"),
+                    ("date", "Wed, 01 Jan 2020 00:00:00 GMT"),
+                    ("expires", "Wed, 01 Jan 2020 00:01:00 GMT"),
+                ],
+                7,
+                Duration::from_secs(60),
+            ),
+        ] {
+            let (request, metadata, now) = sample(&headers, days);
+            assert!(!metadata.fresh(&request, now));
+            assert_eq!(metadata.validation_interval(&request, days), interval);
+        }
     }
     #[test]
     fn max_age_expires_fallback_and_server_prohibitions() {
