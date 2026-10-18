@@ -64,13 +64,16 @@ pub fn minimum_window_size(ui: &egui::Ui, size: egui::Vec2) {
         *previous = Some(measurement);
         changed
     });
-    if changed {
-        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(size));
+    if !changed {
+        return;
     }
+    ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(size));
     let current = ctx.content_rect().size();
     // The backend and egui can round the same extent to neighbouring pixel edges.
-    // Do not keep requesting a resize for that subpixel difference.
+    // Do not request a resize for that subpixel difference.
     let tolerance = 1.0 / pixels;
+    // Request growth once per new minimum: every command requests a repaint, and a
+    // compositor may keep a maximized or tiled window smaller than the minimum.
     if current.x + tolerance < size.x || current.y + tolerance < size.y {
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(current.max(size)));
     }
