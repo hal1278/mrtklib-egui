@@ -180,12 +180,16 @@ impl Conv {
         let mut ok = false;
         let mut cancel = false;
         let mut open_mask = false;
+        let error = self
+            .options_error
+            .as_ref()
+            .map(|error| mrtklib_egui_supervisor::mask::mask(error, &[]));
         layout::modal(ctx, egui::Id::new("conversion options")).show(ctx, |ui| {
             let width = layout::modal_size(ui).x;
             ui.set_width(width);
             ui.set_max_height(layout::modal_size(ui).y);
             ui.heading("Options");
-            egui::ScrollArea::vertical().max_height(layout::modal_body_height(ui)).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(layout::modal_body_height(ui, error.as_deref())).show(ui, |ui| {
                 ui.vertical(|ui| {
                     option_row(ui, "RINEX Ver", |ui| {
                         egui::ComboBox::from_id_salt("rinex version").selected_text(&draft.version).width(layout::combo_width(ui, &VERSIONS)).height(layout::choice_height(ui, VERSIONS.len())).show_ui(ui, |ui| {
@@ -194,7 +198,11 @@ impl Conv {
                         disabled_check(ui, "Sep NAV", false, "mrtk convert cannot separate RINEX 3 navigation");
                     });
                     option_row(ui, "Station ID", |ui| {
-                        ui.add_enabled(draft.rinex2_name, { let width = edit_width(ui, &["0000", &draft.station]); text_edit(ui, &mut draft.station).desired_width(width) }).on_disabled_hover_text("Station ID is passed only with RINEX2 Name");
+                        ui.add_enabled(draft.rinex2_name, {
+                            let sibling_width = text_width(ui, "RINEX2 Name", egui::TextStyle::Body) + ui.spacing().icon_width + ui.spacing().icon_spacing;
+                            let width = short_edit_width(ui, "0000", &[sibling_width]);
+                            text_edit(ui, &mut draft.station).desired_width(width)
+                        }).on_disabled_hover_text("Station ID is passed only with RINEX2 Name");
                         ui.checkbox(&mut draft.rinex2_name, "RINEX2 Name");
                     });
                 });
@@ -241,14 +249,14 @@ impl Conv {
                     fields(ui, "Excluded Satellites", std::slice::from_mut(&mut draft.excluded), 3.0 * field_width + ui.spacing().item_spacing.x * 2.0);
                     fields(ui, "Receiver Options", std::slice::from_mut(&mut draft.receiver_options), 3.0 * field_width + ui.spacing().item_spacing.x * 2.0);
                     option_row(ui, "Time Tolerance (s)", |ui| {
-                        let width = edit_width(ui, &["0.005", &draft.tolerance]);
+                        let width = short_edit_width(ui, "0.005", &[button_size(ui, &["Debug: OFF"]).x, button_size(ui, &["FCN..."]).x]);
                         ui.add(text_edit(ui, &mut draft.tolerance).desired_width(width));
                         ui.add_enabled(false, egui::Button::new("Debug: OFF")).on_disabled_hover_text("mrtk convert writes no trace file");
                         ui.add_enabled(false, egui::Button::new("FCN...")).on_disabled_hover_text("mrtk convert has no FCN argument");
                     });
                 });
             });
-            if let Some(error) = &self.options_error { ui.colored_label(egui::Color32::DARK_RED, mrtklib_egui_supervisor::mask::mask(error, &[])); }
+            if let Some(error) = &error { ui.add(egui::Label::new(egui::RichText::new(error).color(egui::Color32::DARK_RED)).wrap()); }
             ui.horizontal(|ui| { ok = ui.button("OK").clicked(); cancel = ui.button("Cancel").clicked(); });
         });
         if open_mask {
@@ -281,7 +289,7 @@ impl Conv {
             ui.set_max_height(layout::modal_size(ui).y);
             ui.heading("Signal Mask");
             egui::ScrollArea::vertical()
-                .max_height(layout::modal_body_height(ui))
+                .max_height(layout::modal_body_height(ui, self.mask_error.as_deref()))
                 .show(ui, |ui| {
                     for (values, group) in mask.0.iter_mut().zip(&GROUPS) {
                         ui.group(|ui| {
@@ -362,7 +370,7 @@ impl Conv {
                 ui.set_width(layout::modal_size(ui).x);
                 ui.heading("Existing output files");
                 egui::ScrollArea::vertical()
-                    .max_height(layout::modal_body_height(ui))
+                    .max_height(layout::modal_body_height(ui, None))
                     .show(ui, |ui| {
                         for path in &pending.paths {
                             ui.label(mrtklib_egui_supervisor::mask::mask(
@@ -450,36 +458,36 @@ impl Conv {
                 .max_height((ui.available_height() - footer_height(ui)).max(row_height(ui)))
                 .show(ui, |ui| {
                     ui.add_enabled_ui(!locked, |ui| self.main_controls(ui));
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add_enabled(!locked, egui::Button::new("Convert"))
+                            .clicked()
+                        {
+                            self.controller.convert();
+                        }
+                        ui.add_enabled(false, egui::Button::new("Abort"))
+                            .on_disabled_hover_text("cancel needs a progress mode in MRTKLIB");
+                        if ui
+                            .add_enabled(!locked, egui::Button::new("Options..."))
+                            .clicked()
+                        {
+                            self.options = Some(self.controller.settings.options.clone());
+                            self.options_error = None;
+                        }
+                        for label in ["Plot...", "Process..."] {
+                            ui.add_enabled(false, egui::Button::new(label))
+                                .on_disabled_hover_text("later");
+                        }
+                        if ui
+                            .add_enabled(!self.controller.closing, egui::Button::new("Exit"))
+                            .clicked()
+                        {
+                            self.controller.request_close();
+                            ctx.request_repaint();
+                        }
+                    });
                 });
-            ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add_enabled(!locked, egui::Button::new("Convert"))
-                    .clicked()
-                {
-                    self.controller.convert();
-                }
-                ui.add_enabled(false, egui::Button::new("Abort"))
-                    .on_disabled_hover_text("cancel needs a progress mode in MRTKLIB");
-                if ui
-                    .add_enabled(!locked, egui::Button::new("Options..."))
-                    .clicked()
-                {
-                    self.options = Some(self.controller.settings.options.clone());
-                    self.options_error = None;
-                }
-                for label in ["Plot...", "Process..."] {
-                    ui.add_enabled(false, egui::Button::new(label))
-                        .on_disabled_hover_text("later");
-                }
-                if ui
-                    .add_enabled(!self.controller.closing, egui::Button::new("Exit"))
-                    .clicked()
-                {
-                    self.controller.request_close();
-                    ctx.request_repaint();
-                }
-            });
             let view = self.controller.view();
             ui.separator();
             ui.add(egui::Label::new(&view.message).truncate())
@@ -602,34 +610,17 @@ fn output_label_width(ui: &egui::Ui) -> f32 {
         + ui.spacing().icon_spacing
 }
 fn footer_height(ui: &egui::Ui) -> f32 {
-    // Actions, message, a log portion, command preview and separators.
-    let actions = button_size(
-        ui,
-        &[
-            "Convert",
-            "Abort",
-            "Options...",
-            "Plot...",
-            "Process...",
-            "Exit",
-        ],
-    );
-    let width: f32 = [
-        "Convert",
-        "Abort",
-        "Options...",
-        "Plot...",
-        "Process...",
-        "Exit",
-    ]
-    .iter()
-    .map(|s| button_size(ui, &[s]).x + ui.spacing().item_spacing.x)
-    .sum();
-    let rows = (width / ui.available_width()).ceil().max(1.0);
-    actions.y * rows
-        + ui.text_style_height(&egui::TextStyle::Body)
+    // Message, four log lines plus the command-preview line, and the intervening gaps.
+    ui.text_style_height(&egui::TextStyle::Body)
         + ui.text_style_height(&egui::TextStyle::Monospace) * 5.0
         + ui.spacing().item_spacing.y * 8.0
+}
+
+fn short_edit_width(ui: &egui::Ui, typical: &str, siblings: &[f32]) -> f32 {
+    let remaining = ui.available_width()
+        - siblings.iter().sum::<f32>()
+        - ui.spacing().item_spacing.x * siblings.len() as f32;
+    edit_width(ui, &[typical]).min(remaining.max(0.0))
 }
 
 fn option_row(ui: &mut egui::Ui, label: &str, fields: impl FnOnce(&mut egui::Ui)) {

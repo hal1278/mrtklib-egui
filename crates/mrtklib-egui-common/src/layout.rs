@@ -56,12 +56,25 @@ pub fn modal_size(ui: &egui::Ui) -> egui::Vec2 {
 }
 
 /// Reserve heading, footer and an optional validation message outside a scrolling body.
-pub fn modal_body_height(ui: &egui::Ui) -> f32 {
+pub fn modal_body_height(ui: &egui::Ui, error: Option<&str>) -> f32 {
+    let error_height = error.map_or(0.0, |text| {
+        egui::WidgetText::from(egui::RichText::new(text))
+            .into_galley(
+                ui,
+                Some(egui::TextWrapMode::Wrap),
+                ui.available_width(),
+                TextStyle::Body,
+            )
+            .size()
+            .y
+    });
+    // Heading/body/footer have two gaps; an error between body and footer adds one.
+    let gaps = 2 + usize::from(error.is_some());
     (modal_size(ui).y
-        - ui.text_style_height(&TextStyle::Heading)
+        - ui.min_rect().height()
         - row_height(ui)
-        - ui.text_style_height(&TextStyle::Body)
-        - ui.spacing().item_spacing.y * 4.0)
+        - error_height
+        - ui.spacing().item_spacing.y * gaps as f32)
         .max(0.0)
 }
 

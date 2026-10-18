@@ -63,11 +63,29 @@ Fixed widget dimensions break when the font, text size, language or display scal
 A control that must keep its size while its label changes, such as U/Height or % Epochs/% Interval, reserves the measured width of its widest possible text with style padding.
 Measurements are recomputed before layout on every pass, including the first frame and the first frame after a text-size change.
 Dialog margins and scrolling budgets use the parent viewport, frame margins, measured heading/footer heights and shared spacing.
-Modal contents start at the parent's style-derived inset so an old cached area size cannot push growing contents outside the viewport on a text-size change.
+Modals are anchored to the parent's top left with a style-derived inset instead of being centred.
+This keeps their starting position independent of an old cached area size, which could push growing contents outside the viewport on a text-size change.
 Toolbars keep their compact reference layout at the default style and wrap controls when their measured contents need more width.
 Custom toolbar glyphs use proportions of the allocated button rectangle, and status indicators use text height.
 These sizing rules preserve the RTKCONV and RTKPLOT control grouping, order, alignment and behaviours specified below.
 Plot data units, user-selected mark and plot-text sizes, navigation sensitivities and the reference grid's raster pattern are rendering or interaction semantics rather than widget layout dimensions.
+
+The numeric factors in layout calculations count style-derived components or specify proportions; they are not absolute lengths.
+In `common::layout`, multiplication by two adds padding or an inset at both opposing edges.
+Combo height counts one measured interaction row and one shared gap per choice.
+The modal body budget subtracts the actual heading already drawn, one measured footer row, the validation error's measured wrapped height at the available width, and two gaps for heading/body/footer or three when an error separates the body and footer.
+An absent error reserves no error line.
+Conv's Station ID and Time Tolerance use measured typical text (`0000` and `0.005`), capped by the parent width after reserving the measured sibling controls and their gaps; long edits scroll within these fields.
+Navi measures every position label and monospace value before drawing and groups each pair in a single Grid cell, so previous-pass column widths cannot place a value over its label.
+
+Toolbar glyph coordinates use half the button's shorter side as their unit, so every geometric factor scales with the allocated button.
+The 0.65 factor is the axis-arm extent; 0.1 is the stroke width relative to that unit.
+The 0.36, 0.14 and 0.32 factors set circle radii or symbol offsets, while 0.55 and 0.75 set grid/play/stop offsets or symbol extents.
+Arrowheads use 0.45 of the already-scaled axis for their wings and length, and 1.4 of that wing vector for their end bars; rotating an axis does not apply the button unit again.
+The half-size, sign and reflection factors only centre, rotate or mirror these shapes.
+The visual bounds of every glyph, including its stroke, must stay inside its button.
+Plot's axis-label spacing of three Small-style line heights leaves room between neighbouring labels as the font grows.
+These ratios specify relative shape and text density, rather than pixel lengths.
 
 ## Relationship to MRTKLIB
 
@@ -230,7 +248,9 @@ Events missed while disconnected cannot be recovered; to record solutions, use t
   Input uses an open-file dialog, output directory a folder dialog, and output paths a save-file dialog.
   The form stays locked while a file dialog is pending.
   No in-window chooser is retained.
-  The form and the log areas scroll inside the window.
+  The form and its bottom action row share one scrolling flow, with the actions after all output rows.
+  This prevents a tall font from placing action buttons over output widgets beyond a limited form viewport.
+  The log area scrolls separately inside the window.
   Conv installs a small `log` logger that writes masked warnings and errors from rfd and conv itself to stderr (other crates, such as graphics driver probing, stay silent as before) and retains the last rfd warning/error for each dialog.
   If the dialog returns no path with a diagnostic, the message area shows `File dialog unavailable: …`; cancellation without a diagnostic stays silent.
   Diagnostics are cleared before each dialog, and a successful fallback selection is accepted despite earlier warnings.
@@ -810,7 +830,11 @@ It waits at most 30 s, checks exit status 0 and a nonempty OBS file, and needs n
 Run it with `cargo test -p mrtklib-egui-conv -- --ignored real_backend_`.
 
 Structural layout tests inspect accessibility widget rectangles for Conv main, Options, Signal Mask and confirmation dialogs, Navi main, all three Plot modes, Plot Options and information, and the Post skeleton.
-They check overlap and containment on the first frame with `step()` and after `run()`, with default and 1.6× text styles and 1.0/1.5 pixels per point.
+They check overlap and containment in the updates returned by `step()` and after `run()`, with default and 1.6× text styles and 1.0/1.5 pixels per point.
+Harness construction renders and settles before returning, and an update can include multiple drawing passes, so these accessibility checks do not establish initial-pass coverage.
+Separate callback-level assertions inspect icon glyph bounds and Navi's position label/value rectangles on every drawing pass, including the initial draw and the first pass after text-size changes.
+Conv regression tests cover long Station ID/Time Tolerance contents, wrapped validation messages with visible OK/Cancel buttons, and the form/action row order with taller font metrics.
+Grid tests count visible dotted geometry under the plot's clip rectangle; dotted quads may straddle fractional frame edges, so requiring every vertex to be inside the frame would depend on font-driven geometry.
 
 Conv's ignored `snapshot_` tests use `egui_kittest` 0.36.2 with only its `wgpu` feature and `image` PNG support.
 The harness calls the same drawing and logic methods as the native app, with the application's font/style setup and the actual initial 760 by 700 window size.
@@ -844,7 +868,7 @@ The additional `snapshot_solution2_overlay_and_difference` test requires the sup
 It renders overlay and difference in Gnd Trk and Position to `snapshot_plot_solution2_overlay.png`, `snapshot_plot_solution2_difference.png`, `snapshot_plot_solution2_overlay_position.png` and `snapshot_plot_solution2_difference_position.png`.
 Plot has no process-launch code, including in its controller or test harness.
 Five additional ignored tests (`snapshot_grid_off`, `snapshot_grid_lines`, `snapshot_grid_lines_labels`, `snapshot_grid_circles`, `snapshot_grid_circles_labels`) each render their format with Show Grid on and off to `snapshot_plot_grid_<format>.png` and `snapshot_plot_grid_<format>_hidden.png`.
-Structural tests cover centre cross, origin dot, rectangular versus circular geometry, label placement/rotation, clipping across resizes, time-plot independence, Options measured geometry at default and 1.6× text styles (uniform label/field cell widths across all three columns, widget overlap, dialog containment, column/row order, the shared LLH span and full-block Map input widths), remeasurement when text sizes grow and shrink, first-frame geometry checked with `step()` on opening and after text-size or numeric-content changes, independent grid/statistics font sizes, validation and old/new settings round trips.
+Structural tests cover centre cross, origin dot, rectangular versus circular geometry, label placement/rotation, clipping across resizes, time-plot independence, Options measured geometry at default and 1.6× text styles (uniform label/field cell widths across all three columns, widget overlap, dialog containment, column/row order, the shared LLH span and full-block Map input widths), remeasurement when text sizes grow and shrink, geometry checked in the update returned by `step()` on opening and after text-size or numeric-content changes, independent grid/statistics font sizes, validation and old/new settings round trips.
 The ignored `snapshot_configured_text_sizes` test renders rectangular and circular labels at 18 pt with 16 pt statistics to `snapshot_plot_text_sizes_grid.png` and `snapshot_plot_text_sizes_circles.png`.
 The additional `snapshot_map_localhost` test serves a synthetic PNG from a temporary localhost HTTP server and renders the tile background and attribution to `snapshot_plot_map_localhost.png`; it needs no configured tile provider.
 

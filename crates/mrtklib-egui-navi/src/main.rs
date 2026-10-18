@@ -72,16 +72,7 @@ impl Navi {
                 ui.label(&view.solution_label);
                 ui.label(RichText::new(&view.solution).color(color(view.solution_color)));
             });
-            egui::Grid::new("position")
-                .num_columns(2)
-                .spacing(ui.spacing().item_spacing)
-                .show(ui, |ui| {
-                    for (label, value) in &view.rows {
-                        ui.label(label);
-                        ui.monospace(value);
-                        ui.end_row();
-                    }
-                });
+            position_rows(ui, &view.rows);
             ui.monospace(&view.quality);
             ui.separator();
             ui.horizontal(|ui| {
@@ -156,6 +147,50 @@ impl Navi {
     }
 }
 
+fn position_rows(ui: &mut egui::Ui, rows: &[(String, String); 4]) -> [(egui::Rect, egui::Rect); 4] {
+    let label_width = rows
+        .iter()
+        .map(|(label, _)| layout::text_width(ui, label, egui::TextStyle::Body))
+        .fold(0.0, f32::max);
+    let value_width = rows
+        .iter()
+        .map(|(_, value)| layout::text_width(ui, value, egui::TextStyle::Monospace))
+        .fold(0.0, f32::max);
+    let height = ui
+        .text_style_height(&egui::TextStyle::Body)
+        .max(ui.text_style_height(&egui::TextStyle::Monospace));
+    let row_width = label_width + ui.spacing().item_spacing.x + value_width;
+    egui::Grid::new("position")
+        .num_columns(1)
+        .min_col_width(row_width)
+        .show(ui, |ui| {
+            rows.each_ref().map(|(label, value)| {
+                let rects = ui
+                    .allocate_ui_with_layout(
+                        egui::vec2(row_width, height),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            let label = ui
+                                .allocate_ui_with_layout(
+                                    egui::vec2(label_width, height),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| ui.add(egui::Label::new(label).extend()),
+                                )
+                                .inner;
+                            let value = ui
+                                .add(egui::Label::new(RichText::new(value).monospace()).extend())
+                                .labelled_by(label.id);
+                            (label.rect, value.rect)
+                        },
+                    )
+                    .inner;
+                ui.end_row();
+                rects
+            })
+        })
+        .inner
+}
+
 #[cfg(test)]
 mod layout_tests {
     use super::*;
@@ -191,5 +226,55 @@ mod layout_tests {
                 assert_widget_layout(&h, h.ctx.content_rect());
             }
         }
+    }
+    #[test]
+    fn position_cells_do_not_overlap_on_any_drawing_pass() {
+        let ctx = egui::Context::default();
+        mrtklib_egui_common::setup(&ctx);
+        let fonts = ctx.global_style().text_styles.clone();
+        let rows = Controller::for_ui_tests().view().rows;
+        let mut draws = 0;
+        for scale in [1.0, 1.6, 1.0, 2.0] {
+            ctx.all_styles_mut(|style| {
+                style.text_styles = fonts.clone();
+                for font in style.text_styles.values_mut() {
+                    font.size *= scale;
+                }
+            });
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(INITIAL_SIZE[0], INITIAL_SIZE[1]),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    // Inspect the actual drawing pass, including the first call and
+                    // the first pass after changing text sizes, before any settling.
+                    let rects = position_rows(ui, &rows);
+                    let tolerance = 1.0 / ui.ctx().pixels_per_point();
+                    for (label, value) in rects {
+                        assert!(
+                            label.right() <= value.left() + tolerance,
+                            "{label:?} overlaps {value:?}"
+                        );
+                        assert!(
+                            ui.clip_rect().contains_rect(label)
+                                && ui.clip_rect().contains_rect(value)
+                        );
+                    }
+                    for pair in rects.windows(2) {
+                        assert!(
+                            pair[0].0.union(pair[0].1).bottom()
+                                <= pair[1].0.union(pair[1].1).top() + tolerance
+                        );
+                    }
+                    draws += 1;
+                },
+            );
+            output.textures_delta.clear();
+        }
+        assert!(draws >= 4);
     }
 }

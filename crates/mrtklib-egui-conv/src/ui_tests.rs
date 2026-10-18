@@ -257,7 +257,7 @@ mod layout_contract {
         }
     }
     #[test]
-    fn options_remeasure_on_first_frame_after_text_changes() {
+    fn options_remeasure_after_text_changes() {
         let fixture = Fixture::new();
         let mut h = fixture.harness();
         h.state_mut().options = Some(ConvertOptions::default());
@@ -276,5 +276,108 @@ mod layout_contract {
             h.run();
             assert_widget_layout(&h, h.ctx.content_rect());
         }
+    }
+    #[test]
+    fn long_short_fields_keep_their_siblings_inside_options() {
+        use egui_kittest::kittest::By;
+        for scale in [1.0, 1.6] {
+            let fixture = Fixture::new();
+            let mut h = fixture.scaled_harness(scale, 1.5);
+            let station = "station".repeat(100);
+            let tolerance = "0.123456789".repeat(100);
+            h.state_mut().options = Some(ConvertOptions {
+                rinex2_name: true,
+                station: station.clone(),
+                tolerance: tolerance.clone(),
+                ..Default::default()
+            });
+            for settle in [false, true] {
+                if settle {
+                    h.run();
+                } else {
+                    h.step();
+                }
+                let field = |value: &str| {
+                    h.get(
+                        By::new()
+                            .role(egui::accesskit::Role::TextInput)
+                            .value(value),
+                    )
+                    .rect()
+                };
+                let station = field(&station);
+                let tolerance = field(&tolerance);
+                let name = h.get_by_label("RINEX2 Name").rect();
+                let debug = h.get_by_label("Debug: OFF").rect();
+                let fcn = h.get_by_label("FCN...").rect();
+                assert!(station.right() <= name.left());
+                assert!(tolerance.right() <= debug.left() && debug.right() <= fcn.left());
+                let dialog = h
+                    .ctx
+                    .memory(|m| m.area_rect(egui::Id::new("conversion options")))
+                    .unwrap();
+                for rect in [station, tolerance, name, debug, fcn] {
+                    assert!(dialog.contains_rect(rect), "{rect:?} outside {dialog:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wrapped_validation_error_leaves_ok_and_cancel_visible() {
+        use egui_kittest::kittest::By;
+        let fixture = Fixture::new();
+        let mut h = fixture.scaled_harness(1.6, 1.5);
+        h.state_mut().options = Some(ConvertOptions::default());
+        let error = "Receiver #/type/version: an empty field before a nonempty field cannot be represented by mrtk convert. ".repeat(5);
+        h.state_mut().options_error = Some(error.clone());
+        for settle in [false, true] {
+            if settle {
+                h.run();
+            } else {
+                h.step();
+            }
+            let error = h
+                .get(By::new().role(egui::accesskit::Role::Label).label(&error))
+                .rect();
+            assert!(
+                error.height()
+                    > h.ctx.global_style().text_styles[&egui::TextStyle::Body].size * 2.0
+            );
+            for label in ["OK", "Cancel"] {
+                let button = h.get_by_label(label).rect();
+                assert!(error.bottom() <= button.top());
+                assert!(h.ctx.content_rect().contains_rect(button));
+            }
+        }
+    }
+
+    #[test]
+    fn form_and_action_rows_share_a_flow_with_taller_font_metrics() {
+        let fixture = Fixture::new();
+        let mut h = fixture.scaled_harness(1.6, 1.5);
+        h.ctx.all_styles_mut(|style| {
+            style.spacing.extra_text_line_spacing = 4.0;
+        });
+        for settle in [false, true] {
+            if settle {
+                h.run();
+            } else {
+                h.step();
+            }
+            let last = h.get_by_label("SBS").rect();
+            let action = h.get_by_label("Convert").rect();
+            assert!(
+                last.bottom() <= action.top(),
+                "{last:?} overlaps {action:?}"
+            );
+        }
+        h.get_by_label("Convert").scroll_to_me();
+        h.run();
+        assert!(
+            h.ctx
+                .content_rect()
+                .contains_rect(h.get_by_label("Convert").rect())
+        );
     }
 }

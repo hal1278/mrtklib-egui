@@ -2225,21 +2225,38 @@ fn enabled_icon(
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), label)
     });
-    let painter = ui.painter();
-    let center = response.rect.center();
-    let unit = response.rect.width().min(response.rect.height()) / 2.0;
+    ui.painter().extend(icon_glyphs(
+        response.rect,
+        kind,
+        selected,
+        ui.visuals().text_color(),
+    ));
+    response.on_hover_text(label)
+}
+
+fn icon_glyphs(rect: egui::Rect, kind: usize, selected: bool, color: Color32) -> Vec<egui::Shape> {
+    let mut shapes = Vec::new();
+    let center = rect.center();
+    let unit = rect.width().min(rect.height()) / 2.0;
     let glyph = |x: f32, y: f32| egui::vec2(x, y) * unit;
-    let stroke = egui::Stroke::new(unit * 0.1, ui.visuals().text_color());
+    let stroke = egui::Stroke::new(unit * 0.1, color);
     if kind >= 3 {
         match kind {
             3 | 4 => {
-                painter.circle_stroke(center, unit * 0.36, stroke);
+                shapes.push(egui::Shape::circle_stroke(center, unit * 0.36, stroke));
                 if kind == 4 {
                     for axis in [glyph(0.65, 0.0), glyph(0.0, 0.65)] {
-                        painter.line_segment([center - axis, center + axis], stroke);
+                        shapes.push(egui::Shape::line_segment(
+                            [center - axis, center + axis],
+                            stroke,
+                        ));
                     }
                 } else {
-                    painter.circle_filled(center, unit * 0.14, stroke.color);
+                    shapes.push(egui::Shape::circle_filled(
+                        center,
+                        unit * 0.14,
+                        stroke.color,
+                    ));
                 }
             }
             5 | 6 => {
@@ -2248,35 +2265,38 @@ fn enabled_icon(
                 } else {
                     glyph(0.0, 0.65)
                 };
-                painter.line_segment([center - axis, center + axis], stroke);
-                painter.rect_stroke(
+                shapes.push(egui::Shape::line_segment(
+                    [center - axis, center + axis],
+                    stroke,
+                ));
+                shapes.push(egui::Shape::rect_stroke(
                     egui::Rect::from_center_size(center, glyph(0.55, 0.55)),
                     0.0,
                     stroke,
                     egui::StrokeKind::Middle,
-                );
+                ));
             }
             8 => {
                 for offset in [-0.55, 0.0, 0.55] {
-                    painter.line_segment(
+                    shapes.push(egui::Shape::line_segment(
                         [center + glyph(offset, -0.55), center + glyph(offset, 0.55)],
                         stroke,
-                    );
-                    painter.line_segment(
+                    ));
+                    shapes.push(egui::Shape::line_segment(
                         [center + glyph(-0.55, offset), center + glyph(0.55, offset)],
                         stroke,
-                    );
+                    ));
                 }
             }
             _ => {
                 if selected {
-                    painter.rect_filled(
+                    shapes.push(egui::Shape::rect_filled(
                         egui::Rect::from_center_size(center, glyph(0.75, 0.75)),
                         0.0,
                         stroke.color,
-                    );
+                    ));
                 } else {
-                    painter.add(egui::Shape::convex_polygon(
+                    shapes.push(egui::Shape::convex_polygon(
                         vec![
                             center + glyph(-0.36, -0.55),
                             center + glyph(-0.36, 0.55),
@@ -2288,30 +2308,42 @@ fn enabled_icon(
                 }
             }
         }
-        return response.on_hover_text(label);
+        return shapes;
     }
     let axis = if kind == 1 {
         glyph(0.0, 0.65)
     } else {
         glyph(0.65, 0.0)
     };
-    let side = glyph(-axis.y, axis.x) * 0.45;
-    painter.line_segment([center - axis, center + axis], stroke);
+    let side = egui::vec2(-axis.y, axis.x) * 0.45;
+    shapes.push(egui::Shape::line_segment(
+        [center - axis, center + axis],
+        stroke,
+    ));
     if kind == 2 {
-        painter.line_segment(
+        shapes.push(egui::Shape::line_segment(
             [center - glyph(0.0, 0.65), center + glyph(0.0, 0.65)],
             stroke,
-        );
-        painter.circle_stroke(center, unit * 0.32, stroke);
+        ));
+        shapes.push(egui::Shape::circle_stroke(center, unit * 0.32, stroke));
     } else {
         for sign in [-1.0, 1.0] {
             let tip = center + axis * sign;
-            painter.line_segment([tip, tip - axis * sign * 0.45 + side], stroke);
-            painter.line_segment([tip, tip - axis * sign * 0.45 - side], stroke);
-            painter.line_segment([tip - side * 1.4, tip + side * 1.4], stroke);
+            shapes.push(egui::Shape::line_segment(
+                [tip, tip - axis * sign * 0.45 + side],
+                stroke,
+            ));
+            shapes.push(egui::Shape::line_segment(
+                [tip, tip - axis * sign * 0.45 - side],
+                stroke,
+            ));
+            shapes.push(egui::Shape::line_segment(
+                [tip - side * 1.4, tip + side * 1.4],
+                stroke,
+            ));
         }
     }
-    response.on_hover_text(label)
+    shapes
 }
 fn line_style(source: usize) -> LineStyle {
     if source == 1 {

@@ -1962,7 +1962,7 @@ fn full_frame_grid_lines(h: &Harness<'_, PlotApp>, frame: egui::Rect) -> usize {
         .sum()
 }
 
-fn grid_dot_vertices(h: &Harness<'_, PlotApp>, frame: egui::Rect) -> usize {
+fn visible_grid_dot_vertices(shapes: &[egui::epaint::ClippedShape], frame: egui::Rect) -> usize {
     fn count(shape: &egui::Shape, frame: egui::Rect) -> usize {
         match shape {
             egui::Shape::Vec(shapes) => shapes.iter().map(|s| count(s, frame)).sum(),
@@ -1970,18 +1970,43 @@ fn grid_dot_vertices(h: &Harness<'_, PlotApp>, frame: egui::Rect) -> usize {
                 if mesh
                     .vertices
                     .iter()
-                    .all(|v| v.color == Color32::from_gray(192) && frame.contains(v.pos)) =>
+                    .all(|v| v.color == Color32::from_gray(192)) =>
             {
-                mesh.vertices.len()
+                // Dotted quads can straddle a fractional frame edge; the plot's
+                // clip rectangle, rather than each vertex, bounds the rendering.
+                mesh.vertices
+                    .iter()
+                    .filter(|v| frame.contains(v.pos))
+                    .count()
             }
             _ => 0,
         }
     }
-    h.output()
-        .shapes
+    shapes
         .iter()
+        .filter(|s| s.clip_rect == frame)
         .map(|s| count(&s.shape, frame))
         .sum()
+}
+
+#[test]
+fn grid_dot_detection_accepts_quads_clipped_at_fractional_frame_edges() {
+    let frame = egui::Rect::from_min_max(egui::pos2(10.25, 20.5), egui::pos2(110.75, 120.25));
+    let mut dots = egui::epaint::Mesh::default();
+    dots.add_colored_rect(
+        egui::Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(11.0, 21.0)),
+        Color32::from_gray(192),
+    );
+    assert!(dots.vertices.iter().any(|v| !frame.contains(v.pos)));
+    let shapes = [egui::epaint::ClippedShape {
+        clip_rect: frame,
+        shape: egui::Shape::mesh(dots),
+    }];
+    assert!(visible_grid_dot_vertices(&shapes, frame) > 0);
+    assert_eq!(
+        visible_grid_dot_vertices(&shapes, frame.translate(egui::vec2(200.0, 200.0))),
+        0
+    );
 }
 
 #[test]
@@ -2016,7 +2041,10 @@ fn ground_grid_formats_gate_labels_and_drawing_across_resizes() {
                         assert_eq!(shape.clip_rect, frame);
                     }
                 }
-                assert_eq!(grid_dot_vertices(&h, frame) > 0, show && format > 0);
+                assert_eq!(
+                    visible_grid_dot_vertices(&h.output().shapes, frame) > 0,
+                    show && format > 0
+                );
                 assert_eq!(
                     full_frame_grid_lines(&h, frame),
                     if show && format > 0 { 2 } else { 0 }
@@ -2283,7 +2311,7 @@ fn options_columns_follow_reference_order_with_map_below() {
 }
 
 #[test]
-fn options_uniform_cells_fit_the_first_frame_on_open() {
+fn options_uniform_cells_fit_in_opening_update() {
     for scale in [1.0, 1.6] {
         let mut h = harness(0);
         h.ctx.all_styles_mut(|style| {
@@ -2291,8 +2319,8 @@ fn options_uniform_cells_fit_the_first_frame_on_open() {
                 font.size *= scale;
             }
         });
-        // Open directly, without queued menu events or a settling run, to inspect
-        // exactly the first frame containing the new dialog.
+        // Open directly and inspect the update returned by step; drawing-pass
+        // assertions are separate because egui can perform multiple passes.
         let mut draft = h.state().controller.settings.options.clone();
         draft.origin = 5;
         draft.llh = [35.123456789, 139.123456789, 1234.5678];
@@ -2305,7 +2333,7 @@ fn options_uniform_cells_fit_the_first_frame_on_open() {
 }
 
 #[test]
-fn options_uniform_cells_fit_the_first_frame_after_text_size_changes() {
+fn options_uniform_cells_fit_after_text_size_changes() {
     let mut h = options_at_text_scale(1.0);
     let default = options_layout(&h);
     let text_styles = h.ctx.global_style().text_styles.clone();
@@ -2329,7 +2357,7 @@ fn options_uniform_cells_fit_the_first_frame_after_text_size_changes() {
 }
 
 #[test]
-fn options_uniform_cells_fit_the_first_frame_after_number_changes() {
+fn options_uniform_cells_fit_after_number_changes() {
     let mut h = options_at_text_scale(1.0);
     let default = options_layout(&h);
     h.state_mut().options.as_mut().unwrap().y_range = 1_234_567_890_123.125;
@@ -2466,6 +2494,35 @@ mod layout_contract {
     include!("../../mrtklib-egui-common/src/layout_test_support.rs");
 
     #[test]
+    fn every_icon_glyph_stays_inside_its_button_on_each_drawing_pass() {
+        let ctx = egui::Context::default();
+        mrtklib_egui_common::setup(&ctx);
+        let fonts = ctx.global_style().text_styles.clone();
+        for scale in [1.0, 1.6, 2.5] {
+            ctx.all_styles_mut(|style| {
+                style.text_styles = fonts.clone();
+                for font in style.text_styles.values_mut() {
+                    font.size *= scale;
+                }
+            });
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for kind in 0..=8 {
+                        for selected in [false, true] {
+                            let button = enabled_icon(ui, "glyph", kind, selected, true);
+                            for shape in icon_glyphs(button.rect, kind, selected, ui.visuals().text_color()) {
+                                assert!(button.rect.contains_rect(shape.visual_bounding_rect()),
+                                    "icon {kind}, selected {selected}, scale {scale}: {:?} outside {:?}", shape.visual_bounding_rect(), button.rect);
+                            }
+                        }
+                    }
+                });
+            });
+            output.textures_delta.clear();
+        }
+    }
+
+    #[test]
     fn all_plot_windows_at_text_and_pixel_scales() {
         for scale in [1.0, 1.6] {
             for pixels in [1.0, 1.5] {
@@ -2497,7 +2554,7 @@ mod layout_contract {
         }
     }
     #[test]
-    fn windows_remeasure_on_first_frame_after_text_changes() {
+    fn windows_remeasure_after_text_changes() {
         for dialog in [false, true] {
             let mut h = harness(1);
             if dialog {
