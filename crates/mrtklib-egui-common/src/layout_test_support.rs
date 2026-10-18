@@ -143,9 +143,15 @@ fn assert_minimum_commands(mut draw: impl FnMut(&mut egui::Ui)) {
 }
 
 fn assert_minimum_respected<State>(h: &mut egui_kittest::Harness<'_, State>) {
-    // kittest handles InnerSize but not MinInnerSize. The app also explicitly grows
-    // an undersized viewport, which exercises the same lower bound headlessly.
+    // kittest handles InnerSize but not MinInnerSize. The app grows a viewport that is
+    // undersized when a new minimum is measured; forget the published one so that the
+    // next pass measures it again on a 1x1 viewport, as after a text-size increase.
     h.set_size(egui::Vec2::splat(1.0));
+    h.ctx.data_mut(|data| {
+        data.remove_temp::<Option<(egui::Vec2, f32, std::collections::BTreeMap<egui::TextStyle, egui::FontId>)>>(
+            egui::Id::new("window minimum"),
+        )
+    });
     h.run();
     assert_widget_layout(h, h.ctx.content_rect());
     assert!(h.ctx.content_rect().size().min_elem() > 1.0);

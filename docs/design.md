@@ -72,7 +72,9 @@ The centred area is repainted until its measured content size and placement sett
 Plot's main toolbar keeps its compact reference layout at the default style and wraps controls when its measured contents need more width.
 Other main rows and dialog rows do not wrap; long display text scrolls or truncates as specified in each contract below.
 Every application measures its native minimum inner size after fonts are set, publishes it with `ViewportCommand::MinInnerSize` on the first drawing pass, and republishes when the measurement, text styles or pixels per point change.
-An undersized viewport also receives `InnerSize` to grow to that minimum, including after a text-size increase.
+An undersized viewport also receives `InnerSize` once per new minimum to grow to it, including after a text-size increase.
+Without it, the operating system would apply the new minimum only on the next manual resize, leaving controls hidden until then.
+The request is not repeated, because each viewport command requests a repaint and a compositor may keep a maximized or tiled window smaller than the minimum.
 Measurements use logical points rounded up to physical pixels; a one-pixel resize tolerance prevents repeated requests for backend rounding differences.
 The minimum fits the non-wrapping main rows and retains a style-derived central area, so resizing cannot hide essential controls.
 Dialog content does not increase the main window minimum: an oversized dialog scrolls within the parent instead.
