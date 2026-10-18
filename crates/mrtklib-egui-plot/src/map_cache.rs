@@ -11,6 +11,8 @@ use std::{
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Metadata {
     pub policy: CachePolicy,
+    #[serde(default)]
+    pub response_delay: std::time::Duration,
     pub headers: Vec<(String, String)>,
     pub fetched: SystemTime,
     pub validated: SystemTime,
@@ -132,6 +134,13 @@ impl Disk {
     pub fn update(&mut self, template: &str, tile: super::Tile, stored: &Stored) -> io::Result<()> {
         self.init()?;
         let path = self.path(template, tile);
+        match fs::metadata(&path) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return self.write(template, tile, stored);
+            }
+            Err(error) => return Err(error),
+        }
         if stored.metadata.policy.is_storable() {
             fs::write(
                 path.with_extension("meta"),
@@ -140,6 +149,11 @@ impl Disk {
         } else {
             self.remove(&path)?;
         }
+        self.trim()
+    }
+    pub fn invalidate(&mut self, template: &str, tile: super::Tile) -> io::Result<()> {
+        self.init()?;
+        self.remove(&self.path(template, tile))?;
         self.trim()
     }
     fn remove(&self, path: &Path) -> io::Result<()> {
@@ -276,6 +290,7 @@ mod tests {
         Stored {
             bytes: vec![42; 100],
             metadata: Metadata {
+                response_delay: std::time::Duration::ZERO,
                 policy: CachePolicy::new_options(
                     &request,
                     &response,
@@ -343,6 +358,29 @@ mod tests {
         assert!(disk.read(TEMPLATE, tile, now).unwrap().is_none());
         assert!(directory.join("README.txt").exists());
         assert!(directory.join("keep.png").exists());
+        fs::remove_dir_all(directory).unwrap();
+    }
+    #[test]
+    fn validation_after_eviction_retains_complete_cache_pairs() {
+        let directory = temp();
+        let mut disk = Disk::new(directory.clone(), u64::MAX);
+        let tile = super::super::Tile { z: 1, x: 1, y: 1 };
+        let stored = stored(SystemTime::now());
+        disk.write(TEMPLATE, tile, &stored).unwrap();
+        disk.limit = 0;
+        disk.trim().unwrap();
+        disk.limit = u64::MAX;
+        disk.update(TEMPLATE, tile, &stored).unwrap();
+        assert_eq!(
+            disk.read(TEMPLATE, tile, SystemTime::now())
+                .unwrap()
+                .unwrap()
+                .bytes,
+            stored.bytes
+        );
+        disk.invalidate(TEMPLATE, tile).unwrap();
+        assert_eq!(disk.size, Some(0));
+        assert!(!disk.path(TEMPLATE, tile).with_extension("meta").exists());
         fs::remove_dir_all(directory).unwrap();
     }
     #[test]

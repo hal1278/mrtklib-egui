@@ -188,9 +188,17 @@ Only the toolbar wraps; the status text scrolls horizontally, with the same fixe
 ### Plot Options
 
 The centred content-sized modal preserves its three measured label/field columns, shared Lat/Lon/Hgt row and full-block Map section in the order specified in the Options mapping below.
-It measures all labels, choices and numeric text before drawing, so its internal cells do not depend on the parent's width or a previous Grid pass.
+It measures all labels, choices, numeric text and complete Map note/control rows before drawing, so its internal cells do not depend on the parent's width or a previous Grid pass.
 The body keeps that geometry and scrolls on both axes when capped; validation is its last non-wrapping line.
 Options stays above the body, with OK then Cancel below it.
+
+### Plot first-use Map dialog
+
+The centred content-sized modal measures the general explanation and the shared Map section's complete rows, notes and current numeric/path text before drawing.
+Its body contains the explanation, the same Map section as Options, and any validation error as its last non-wrapping line.
+Provider notes, credit rules, cache rows and the notice checkbox retain their measured geometry and never reflow when the parent is capped; the body scrolls on both axes through the shared modal helper.
+Enable Map stays above the body, with OK then Cancel visible in the footer.
+OK validates and applies the draft; Cancel discards it and leaves Map off.
 
 ### Plot information window
 
@@ -754,7 +762,13 @@ References prefixed `rtktrace/` use the `hal1278/rtktrace` repository at commit 
   GSI pale uses `https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png` and GSI standard uses `https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png`, with zoom 5–18 for Japan and its surroundings.
   GSI photo uses JPEG at `https://cyberjapandata.gsi.go.jp/xyz/seamlessphoto/{z}/{x}/{y}.jpg`, restricted to zoom 14–18.
   GSI attribution is `出典：国土地理院`, linked to the [GSI tile list and usage information](https://maps.gsi.go.jp/development/ichiran.html).
-  Photo additionally credits `GRUS画像（© Axelspace）` because some tiles contain that imagery.
+  Each preset has a base attribution and a table of inclusive zoom ranges with extra source credits, following the [GSI layer-specific credits](https://maps.gsi.go.jp/development/ichiran.html).
+  Pale adds the VMAP0 shoreline credit at zoom 2–8; its rule retains the provider's full range even though this GUI offers zoom 5–18.
+  Standard adds the GEBCO bathymetry, Japan Coast Guard permission and VMAP0 shoreline credits at zoom 5–8.
+  Photo always includes `GRUS画像（© Axelspace）` in its base because some tiles contain that imagery.
+  The drawn text combines the base and only the extras matching the zoom of textures actually drawn, including when the working-set limit reduces zoom.
+  All zoom-specific credit rules are also visible in the preset notes.
+  On the map, long credits wrap within the graph canvas so their full text remains readable; this does not change the non-reflowing dialog layouts.
   OpenStreetMap uses `https://tile.openstreetmap.org/{z}/{x}/{y}.png` at zoom 0–19, with clickable `© OpenStreetMap contributors` attribution linked to its [copyright page](https://www.openstreetmap.org/copyright).
   Its notes link to the [tile usage policy](https://operations.osmfoundation.org/policies/tiles/), explain best-effort access and possible blocking without notice, and point API-key providers to Custom.
   Custom keeps the user's Web Mercator XYZ template containing `{z}`, `{x}`, `{y}` and attribution text, with zoom 0–18.
@@ -798,10 +812,16 @@ References prefixed `rtktrace/` use the `hal1278/rtktrace` repository at commit 
   Distinct errors appear once in Plot information and remain until Clear like other diagnostics.
 - The disk cache defaults on with a 500 MB total tile-and-metadata size cap.
   Plain bodies live at `<cache directory>/<SHA-256 of the URL template>/<z>/<x>/<y>.png` or `.jpg`, with a sibling `<y>.meta` JSON sidecar.
-  Sidecars contain fetch, successful-validation and last-use times, response headers and a serialized `http-cache-semantics` policy using its serde support.
+  Sidecars contain fetch, successful-validation and last-use times, measured response delay, response headers and a serialized `http-cache-semantics` policy using its serde support.
   Plain files avoid a database dependency and retain expired bodies and validators for conditional requests.
   The private HTTP policy supplies freshness decisions, conditional ETag/Last-Modified request headers and matching-body decisions and header replacement after a 304.
   Cache-Control max-age takes precedence over Expires, and Age remains part of response age.
+  Two narrow adapters address gaps in `http-cache-semantics` without replacing its policy decisions.
+  Response delay is measured from sending the request through receipt of response headers and persisted with the tile; the policy's evaluation clock advances by that exact duration, including fractions of a second, so freshness and stale-while-revalidate include transit as well as resident time.
+  After the library accepts a 304's validators and replaces existing stored headers, newly introduced end-to-end headers are added while its body-header exclusions and HTTP connection-field exclusions are preserved.
+  The rebuilt policy applies new Expires, Cache-Control and Vary fields, and the refreshed sidecar retains the old body and fetch time.
+  An absent Age on validation starts at zero, and the latest validation's response delay replaces the previous delay.
+  Local synthetic fallback max-age and generated Date fields are not mistaken for server directives when rebuilding a policy after a 304.
   A configurable no-expiry heuristic supplies freshness only when neither max-age nor Expires is present, defaulting to seven days and allowing zero.
   This matches OpenStreetMap's documented fallback duration without replacing explicit server expiry information.
   `http-cache-semantics` does not support RFC 5861 stale-while-revalidate, so that extension is implemented around its policy: matching stale tiles are drawn during the advertised window while a visible-only revalidation runs.
@@ -1008,6 +1028,7 @@ Minimum-size tests inspect commands produced by the initial drawing callback and
 Headless main-window callbacks receive a root UI spanning the viewport, matching native `App::ui` without the extra outer frame that kittest adds around ordinary UI callbacks.
 The harness implements `InnerSize` but does not implement native `MinInnerSize`; tests exercise the explicit growth command and assert row order, containment and usable plot frames at the resulting bound.
 Modal-only harnesses exercise smaller parents independently of the native main minimum, as can also happen when available display space is restricted.
+The first-use Map dialog is checked at default and 1.6× text sizes for every preset, including centred containment, both-axis scrolling without reflow and validation after the shared Map fields.
 Status-fit tests derive their window widths from the rendered galley and actual text-column clip, at both text scales, for epoch and off-point lines.
 Modal accessibility scroll regions expose viewport bounds and content extents so containment and overlap checks distinguish visible controls from intentionally scrolled content.
 

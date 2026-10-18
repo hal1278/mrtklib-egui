@@ -259,6 +259,7 @@ struct Maintenance {
 pub(crate) struct TileLayer {
     url: String,
     zooms: (u8, u8),
+    pub drawn_zoom: Option<u8>,
     days: u32,
     disk_path: Result<Option<(std::path::PathBuf, u64)>, String>,
     disk: Option<SharedDisk>,
@@ -287,6 +288,7 @@ impl Default for TileLayer {
         Self {
             url: String::new(),
             zooms: (0, 18),
+            drawn_zoom: None,
             days: 7,
             disk_path: Ok(None),
             disk: None,
@@ -316,6 +318,7 @@ impl TileLayer {
         self.cache.clear();
         self.policies.clear();
         self.visible = None;
+        self.drawn_zoom = None;
         self.failed.clear();
         self.touched = None;
         let mut traffic = self.traffic.lock().unwrap();
@@ -324,6 +327,7 @@ impl TileLayer {
         // Old workers remain owned and count against the concurrency cap.
     }
     pub fn pause(&mut self) {
+        self.drawn_zoom = None;
         self.visible = Some(HashSet::new());
         self.traffic.lock().unwrap().visible = Some(HashSet::new());
     }
@@ -492,7 +496,10 @@ impl TileLayer {
                 Ok(None) => {}
                 Err(error) => {
                     self.failed.insert(arrival.tile);
-                    if error != "no tile" {
+                    if error == "no tile" {
+                        self.cache.retain(|(tile, _)| *tile != arrival.tile);
+                        self.policies.remove(&arrival.tile);
+                    } else {
                         self.error(format!("Map tiles: {error}"));
                     }
                 }
@@ -617,6 +624,7 @@ impl TileLayer {
         bounds: Bounds,
         pixels: f64,
     ) -> Vec<TileMesh> {
+        self.drawn_zoom = None;
         let tiles = match working_tiles_at(origin, bounds, pixels, self.zooms) {
             Ok(tiles) => tiles,
             Err(error) => {
@@ -642,6 +650,7 @@ impl TileLayer {
                     metadata.usable(&request, now, self.days)
                 });
                 if usable {
+                    self.drawn_zoom = Some(tile.z);
                     images.push(TileMesh::new(tile, origin, entry.1.id()));
                 }
                 self.cache.push_back(entry);
@@ -676,7 +685,13 @@ impl Job {
     fn disk<T>(&self, operation: impl FnOnce(&mut disk::Disk) -> std::io::Result<T>) -> Option<T> {
         let shared = self.disk.as_ref()?;
         let mut disk = shared.lock().unwrap();
-        if disk.disabled {
+        if disk.disabled
+            || !self
+                .traffic
+                .lock()
+                .unwrap()
+                .allowed(self.generation, self.tile)
+        {
             return None;
         }
         match operation(&mut disk) {
@@ -713,6 +728,34 @@ impl Job {
             })),
         })
     }
+    fn admit(&self, provider: &str) -> bool {
+        // Serial request starts at three per second, with no burst allowance.
+        loop {
+            let delay = {
+                let mut traffic = self.traffic.lock().unwrap();
+                if !traffic.allowed(self.generation, self.tile) {
+                    return false;
+                }
+                let now = std::time::Instant::now();
+                let entry = traffic
+                    .providers
+                    .entry(provider.to_owned())
+                    .or_insert((now, Counts::default()));
+                if now >= entry.0 {
+                    entry.0 = now + Duration::from_millis(334);
+                    None
+                } else {
+                    Some(entry.0.duration_since(now))
+                }
+            };
+            if let Some(delay) = delay {
+                std::thread::sleep(delay);
+            } else {
+                break;
+            }
+        }
+        true
+    }
     fn run(&self) -> Result<Option<TileImage>, String> {
         let now = std::time::SystemTime::now();
         let mut stored = self
@@ -727,6 +770,9 @@ impl Job {
                     .flatten()
             });
         let mut request = policy::request(&self.url)?;
+        if let Some(cached) = &mut stored {
+            cached.metadata.refresh_fallback(&request, self.days);
+        }
         if let Some(cached) = &stored {
             if cached.metadata.fresh(&request, now)
                 || !cached.metadata.may_validate(&request, now, self.days)
@@ -745,7 +791,7 @@ impl Job {
             if let http_cache_semantics::BeforeRequest::Stale {
                 request: conditional,
                 ..
-            } = cached.metadata.policy.before_request(&request, now)
+            } = cached.metadata.before_request(&request, now)
             {
                 request = http::Request::from_parts(conditional, ());
             }
@@ -763,36 +809,19 @@ impl Job {
                     80
                 })
         );
-        // Serial request starts at three per second, with no burst allowance.
-        loop {
-            let delay = {
-                let mut traffic = self.traffic.lock().unwrap();
-                if !traffic.allowed(self.generation, self.tile) {
-                    return Ok(None);
-                }
-                let now = std::time::Instant::now();
-                let entry = traffic
-                    .providers
-                    .entry(provider.clone())
-                    .or_insert((now, Counts::default()));
-                if now >= entry.0 {
-                    entry.0 = now + Duration::from_millis(334);
-                    None
-                } else {
-                    Some(entry.0.duration_since(now))
-                }
-            };
-            if let Some(delay) = delay {
-                std::thread::sleep(delay);
-            } else {
-                break;
-            }
-        }
-        let response = fetch_response(&request);
-        let status = response.as_ref().map(|r| r.status().as_u16());
+        let response = match fetch_response(&request, || self.admit(&provider)) {
+            Ok(Some(response)) => Ok(response),
+            Ok(None) => return Ok(None),
+            Err(error) => Err(error),
+        };
+        let status = response.as_ref().map(|r| r.response.status().as_u16());
         {
             let mut traffic = self.traffic.lock().unwrap();
-            let counts = &mut traffic.providers.get_mut(&provider).unwrap().1;
+            let counts = &mut traffic
+                .providers
+                .entry(provider)
+                .or_insert((std::time::Instant::now(), Counts::default()))
+                .1;
             match status {
                 Ok(200) => counts.ok += 1,
                 Ok(304) => counts.unchanged += 1,
@@ -800,10 +829,14 @@ impl Job {
                 _ => counts.errors += 1,
             }
         }
-        let mut response = response?;
-        let now = std::time::SystemTime::now();
+        let Fetched {
+            mut response,
+            received: now,
+            response_delay,
+        } = response?;
         if response.status() == 404 {
-            // Suppress retries of a missing tile without adding an info error.
+            // A missing response invalidates any earlier cached representation.
+            self.disk(|disk| disk.invalidate(&self.template, self.tile));
             return Err("no tile".into());
         }
         if response.status() == 304 {
@@ -811,35 +844,29 @@ impl Job {
                 return Err("unexpected HTTP status 304".into());
             };
             let (parts, _) = response.into_parts();
-            match cached.metadata.policy.after_response(&request, &parts, now) {
-                http_cache_semantics::AfterResponse::NotModified(policy, parts) => {
-                    cached.metadata.policy = policy;
-                    cached.metadata.headers = parts
-                        .headers
-                        .iter()
-                        .filter_map(|(k, v)| v.to_str().ok().map(|v| (k.to_string(), v.to_owned())))
-                        .collect();
-                    cached.metadata.validated = now;
-                    cached.metadata.used = now;
-                    if self
-                        .traffic
-                        .lock()
-                        .unwrap()
-                        .allowed(self.generation, self.tile)
-                    {
-                        self.disk(|d| d.update(&self.template, self.tile, &cached));
-                    }
-                    return self.image(&cached).map(Some);
-                }
-                http_cache_semantics::AfterResponse::Modified(_, _) => {
-                    return Err("HTTP 304 did not match the stored tile validator".into());
-                }
+            cached.metadata = policy::revalidated(
+                &cached.metadata,
+                &request,
+                &http::Response::from_parts(parts, ()),
+                now,
+                self.days,
+                response_delay,
+            )?;
+            if self
+                .traffic
+                .lock()
+                .unwrap()
+                .allowed(self.generation, self.tile)
+            {
+                self.disk(|d| d.update(&self.template, self.tile, &cached));
             }
+            return self.image(&cached).map(Some);
         }
+
         if response.status() != 200 {
             return Err(format!("HTTP status {}", response.status().as_u16()));
         }
-        let metadata = policy::metadata(&request, &response, now, self.days);
+        let metadata = policy::metadata(&request, &response, now, self.days, response_delay);
         let bytes = response
             .body_mut()
             .with_config()
@@ -859,7 +886,15 @@ impl Job {
         Ok(Some(image))
     }
 }
-fn fetch_response(request: &http::Request<()>) -> Result<http::Response<ureq::Body>, String> {
+struct Fetched {
+    response: http::Response<ureq::Body>,
+    received: std::time::SystemTime,
+    response_delay: Duration,
+}
+fn fetch_response(
+    request: &http::Request<()>,
+    before_send: impl FnOnce() -> bool,
+) -> Result<Option<Fetched>, String> {
     let url = request.uri().to_string();
     let mut tls = ureq::tls::TlsConfig::builder()
         .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()));
@@ -883,11 +918,22 @@ fn fetch_response(request: &http::Request<()>) -> Result<http::Response<ureq::Bo
     for (name, value) in request.headers() {
         get = get.header(name, value);
     }
-    get.call().map_err(fetch_error)
+    if !before_send() {
+        return Ok(None);
+    }
+    let sent = std::time::Instant::now();
+    let response = get.call().map_err(fetch_error)?;
+    Ok(Some(Fetched {
+        response,
+        received: std::time::SystemTime::now(),
+        response_delay: sent.elapsed(),
+    }))
 }
 #[cfg(test)]
 fn fetch(url: &str) -> Result<egui::ColorImage, String> {
-    let mut response = fetch_response(&policy::request(url)?)?;
+    let mut response = fetch_response(&policy::request(url)?, || true)?
+        .unwrap()
+        .response;
     if response.status() != 200 {
         return Err(format!("HTTP status {}", response.status().as_u16()));
     }
@@ -969,6 +1015,13 @@ pub(crate) mod tests {
             Self::with_cache_headers("")
         }
         pub fn with_cache_headers(headers: &'static str) -> Self {
+            Self::with_responses(headers, headers, Duration::ZERO)
+        }
+        fn with_responses(
+            headers: &'static str,
+            validation_headers: &'static str,
+            delay: Duration,
+        ) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             listener.set_nonblocking(true).unwrap();
             let url = format!(
@@ -1031,6 +1084,12 @@ pub(crate) mod tests {
                             } else {
                                 ("200 OK", png.get_ref().as_slice())
                             };
+                            let headers = if status.starts_with("304") {
+                                validation_headers
+                            } else {
+                                headers
+                            };
+                            std::thread::sleep(delay);
                             let header = format!(
                                 "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
                                 body.len()
@@ -1414,6 +1473,7 @@ pub(crate) mod tests {
             layer.images(&ctx, origin, bounds, 4096.0).len(),
             expected.len()
         );
+        assert_eq!(layer.drawn_zoom, Some(expected[0].z));
         assert!(layer.errors.is_empty());
         assert!(layer.cache.len() <= CACHE_SIZE);
         assert_eq!(server.requests.load(Ordering::SeqCst), expected.len());
@@ -1627,6 +1687,160 @@ pub(crate) mod tests {
         assert!(layer.status()[0].contains("404=1"));
         layer.request(tile, &ctx);
         assert!(layer.pending.is_empty());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+    #[test]
+    fn fallback_setting_applies_to_existing_disk_entries() {
+        let server = Server::with_cache_headers(
+            "ETag: \"tile\"\r\nLast-Modified: Tue, 31 Dec 2019 00:00:00 GMT\r\n",
+        );
+        let directory = temp();
+        let mut options = cache_options(&server, &directory);
+        let mut layer = TileLayer::default();
+        let ctx = egui::Context::default();
+        let tile = Tile { z: 1, x: 1, y: 1 };
+        for days in [7, 0, 7] {
+            options.cache_fallback_days = days;
+            layer.configure_options(&options, Ok(directory.clone()));
+            layer.traffic.lock().unwrap().visible = None;
+            layer.request(tile, &ctx);
+            wait(&mut layer, &ctx);
+            let metadata = &layer.policies[&tile].metadata;
+            let request = policy::request(&tile_url(&server.url, tile)).unwrap();
+            assert_eq!(metadata.fresh(&request, metadata.validated), days > 0);
+        }
+        assert_eq!(server.requests.load(Ordering::SeqCst), 1);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+    #[test]
+    fn expires_introduced_by_304_replaces_local_fallback() {
+        let server = Server::with_responses(
+            "ETag: \"tile\"\r\nLast-Modified: Tue, 31 Dec 2019 00:00:00 GMT\r\n",
+            "ETag: \"tile\"\r\nLast-Modified: Tue, 31 Dec 2019 00:00:00 GMT\r\nExpires: Wed, 01 Jan 2031 00:00:00 GMT\r\n",
+            Duration::ZERO,
+        );
+        let directory = temp();
+        let mut options = cache_options(&server, &directory);
+        options.cache_fallback_days = 0;
+        let mut layer = TileLayer::default();
+        let ctx = egui::Context::default();
+        let tile = Tile { z: 1, x: 1, y: 1 };
+        layer.configure_options(&options, Ok(directory.clone()));
+        layer.traffic.lock().unwrap().visible = None;
+        layer.request(tile, &ctx);
+        wait(&mut layer, &ctx);
+        std::thread::sleep(Duration::from_millis(1050));
+        layer.request(tile, &ctx);
+        wait(&mut layer, &ctx);
+        let metadata = &layer.policies[&tile].metadata;
+        let request = policy::request(&tile_url(&server.url, tile)).unwrap();
+        assert!(metadata.fresh(&request, std::time::SystemTime::now()));
+        assert!(
+            !metadata
+                .headers
+                .iter()
+                .any(|(key, _)| key == "cache-control"),
+            "synthetic max-age must not shadow new Expires"
+        );
+        assert!(layer.status()[0].contains("304=1"));
+        assert!(layer.errors.is_empty(), "{:?}", layer.errors);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+    #[test]
+    fn response_delay_counts_towards_age_against_localhost() {
+        let server = Server::with_responses(
+            "Cache-Control: max-age=2\r\nAge: 1\r\n",
+            "",
+            Duration::from_millis(1200),
+        );
+        let directory = temp();
+        let options = cache_options(&server, &directory);
+        let ctx = egui::Context::default();
+        let mut layer = TileLayer::default();
+        layer.configure_options(&options, Ok(directory.clone()));
+        layer.traffic.lock().unwrap().visible = None;
+        let tile = Tile { z: 1, x: 1, y: 1 };
+        layer.request(tile, &ctx);
+        wait(&mut layer, &ctx);
+        let metadata = &layer.policies[&tile].metadata;
+        let request = policy::request(&tile_url(&server.url, tile)).unwrap();
+        assert!(metadata.response_delay >= Duration::from_millis(1200));
+        // Age=1 alone is fresh under max-age=2; transit makes it stale on arrival.
+        assert!(
+            metadata
+                .policy
+                .before_request(&request, metadata.validated)
+                .satisfies_without_revalidation()
+        );
+        assert!(!metadata.fresh(&request, metadata.validated));
+        assert!(matches!(
+            metadata.before_request(&request, metadata.validated),
+            http_cache_semantics::BeforeRequest::Stale { .. }
+        ));
+        let mut disk = disk::Disk::new(directory.clone(), u64::MAX);
+        let persisted = disk
+            .read(&server.url, tile, metadata.validated)
+            .unwrap()
+            .unwrap();
+        assert_eq!(persisted.metadata.response_delay, metadata.response_delay);
+        assert!(!persisted.metadata.fresh(&request, metadata.validated));
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+    #[test]
+    fn new_304_headers_update_policy_and_sidecar_without_losing_body() {
+        let server = Server::with_responses(
+            "ETag: \"tile\"\r\nLast-Modified: Tue, 31 Dec 2019 00:00:00 GMT\r\n",
+            "ETag: \"tile\"\r\nLast-Modified: Tue, 31 Dec 2019 00:00:00 GMT\r\nCache-Control: max-age=60, stale-while-revalidate=300\r\nExpires: Wed, 01 Jan 2031 00:00:00 GMT\r\nVary: User-Agent\r\nX-Tile-Metadata: introduced-in-304\r\n",
+            Duration::ZERO,
+        );
+        let directory = temp();
+        let mut options = cache_options(&server, &directory);
+        options.cache_fallback_days = 0;
+        let ctx = egui::Context::default();
+        let mut layer = TileLayer::default();
+        layer.configure_options(&options, Ok(directory.clone()));
+        layer.traffic.lock().unwrap().visible = None;
+        let tile = Tile { z: 1, x: 1, y: 1 };
+        layer.request(tile, &ctx);
+        wait(&mut layer, &ctx);
+        let original = layer.policies[&tile].bytes.clone();
+        let fetched = layer.policies[&tile].metadata.fetched;
+        std::thread::sleep(Duration::from_millis(1050));
+        layer.request(tile, &ctx);
+        wait(&mut layer, &ctx);
+        let request = policy::request(&tile_url(&server.url, tile)).unwrap();
+        let now = std::time::SystemTime::now();
+        let metadata = &layer.policies[&tile].metadata;
+        assert!(metadata.fresh(&request, now));
+        assert_eq!(metadata.fetched, fetched);
+        assert!(metadata.validated > fetched);
+        for (name, value) in [
+            ("expires", "Wed, 01 Jan 2031 00:00:00 GMT"),
+            ("vary", "User-Agent"),
+            ("x-tile-metadata", "introduced-in-304"),
+        ] {
+            assert!(
+                metadata
+                    .headers
+                    .iter()
+                    .any(|(key, text)| key == name && text == value)
+            );
+        }
+        let mut different = policy::request(&tile_url(&server.url, tile)).unwrap();
+        different
+            .headers_mut()
+            .insert("user-agent", "different-client".parse().unwrap());
+        assert!(
+            !metadata.usable(&different, now, 0),
+            "new Vary must affect reuse"
+        );
+        let mut disk = disk::Disk::new(directory.clone(), u64::MAX);
+        let persisted = disk.read(&server.url, tile, now).unwrap().unwrap();
+        assert_eq!(persisted.bytes, original);
+        assert_eq!(persisted.metadata.headers, metadata.headers);
+        assert!(persisted.metadata.fresh(&request, now));
+        assert!(layer.status()[0].contains("304=1"));
+        assert!(layer.errors.is_empty(), "{:?}", layer.errors);
         std::fs::remove_dir_all(directory).unwrap();
     }
     #[test]

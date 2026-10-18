@@ -2363,22 +2363,6 @@ fn options_layout(h: &Harness<'_, PlotApp>) -> egui::Vec2 {
         ]
         .map(|r| (Role::Label, r)),
     );
-    let body = h.state().options_body;
-    let footer = [
-        nodes.get_by_label("OK").rect(),
-        nodes.get_by_label("Cancel").rect(),
-    ];
-    let widgets: Vec<_> = widgets
-        .into_iter()
-        .filter_map(|(role, rect)| {
-            let rect = if footer.contains(&rect) {
-                rect
-            } else {
-                rect.intersect(body)
-            };
-            rect.is_positive().then_some((role, rect))
-        })
-        .collect();
     for (i, (role, rect)) in widgets.iter().enumerate() {
         assert!(
             dialog.expand(tolerance).contains_rect(*rect)
@@ -2403,32 +2387,6 @@ fn options_layout(h: &Harness<'_, PlotApp>) -> egui::Vec2 {
             );
         }
     }
-<<<<<<< HEAD
-    // Only inspect shapes with the modal body's actual clip. Main-window text
-    // can lie behind a tall modal and must not be attributed to that modal.
-    fn check_text(shape: &egui::Shape, clip: egui::Rect, tolerance: f32) {
-        match shape {
-            egui::Shape::Text(text) if !text.galley.text().is_empty() => {
-                let bounds = text.visual_bounding_rect();
-                assert!(
-                    bounds.left() >= clip.left() - tolerance
-                        && bounds.right() <= clip.right() + tolerance,
-                    "text {:?} clipped horizontally by the modal body",
-                    text.galley.text()
-                );
-            }
-            egui::Shape::Vec(shapes) => {
-                for shape in shapes {
-                    check_text(shape, clip, tolerance);
-                }
-            }
-            _ => {}
-        }
-    }
-    for shape in &h.output().shapes {
-        if body.expand(tolerance).contains_rect(shape.clip_rect) {
-            check_text(&shape.shape, shape.clip_rect, tolerance);
-=======
     // Actual rendered text (including disabled LLH values) also stays inside the
     // modal's clip, rather than relying only on accessibility widget rectangles.
     for text in rendered_text_shapes(h) {
@@ -2440,7 +2398,6 @@ fn options_layout(h: &Harness<'_, PlotApp>) -> egui::Vec2 {
                 "text {:?} clipped by dialog",
                 text.galley.text()
             );
->>>>>>> unit/g9-layout-rule
         }
     }
     egui::vec2(label_width, field_width.unwrap())
@@ -2667,23 +2624,6 @@ fn snapshot_grid_circles_labels() {
 mod layout_contract {
     use super::*;
     include!("../../mrtklib-egui-common/src/layout_test_support.rs");
-    fn assert_plot_layout(h: &Harness<'_, PlotApp>, bounds: egui::Rect) {
-        if h.state().options.is_none() {
-            assert_widget_layout(h, bounds);
-            return;
-        }
-        let area = egui::Id::new("plot options").accesskit_id();
-        let body = h.state().options_body;
-        let buttons = ["OK", "Cancel"].map(|label| h.get_by_label(label).rect());
-        assert_widget_layout_with_clip(h, bounds, |rect, id| {
-            if id == area && !buttons.contains(&rect) {
-                rect.intersect(body)
-            } else {
-                rect
-            }
-        });
-    }
-
     #[test]
     fn measured_main_minima_keep_every_plot_usable() {
         for (kind, plot_name) in PLOTS.iter().enumerate() {
@@ -2946,10 +2886,10 @@ mod layout_contract {
                             _ => {}
                         }
                         h.step();
-                        assert_plot_layout(&h, h.ctx.content_rect());
+                        assert_widget_layout(&h, h.ctx.content_rect());
                         assert_panels(&h);
                         h.run();
-                        assert_plot_layout(&h, h.ctx.content_rect());
+                        assert_widget_layout(&h, h.ctx.content_rect());
                         assert_panels(&h);
                     }
                 }
@@ -2957,18 +2897,54 @@ mod layout_contract {
         }
     }
     #[test]
-    fn first_use_notice_layout_at_default_and_large_text() {
+    fn first_use_notice_keeps_its_measured_layout_when_capped() {
         for scale in [1.0, 1.6] {
-            let controller = Controller::fixture(crate::reader::synthetic());
-            let mut h = raw_harness(controller, scale, 1.0);
-            h.state_mut().map_notice = Some(Options::default());
-            h.step();
-            assert_widget_layout(&h, h.ctx.content_rect());
-            h.run();
-            assert_widget_layout(&h, h.ctx.content_rect());
-            assert!(h.state().tiles.status().is_empty());
+            for preset in crate::map_presets::Preset::ALL {
+                let mut styled = false;
+                let mut app =
+                    PlotApp::with_controller(Controller::fixture(crate::reader::synthetic()));
+                app.map_notice = Some(Options {
+                    tile_preset: preset,
+                    ..Default::default()
+                });
+                app.map_section.cache_required_note = true;
+                app.options_error = Some("Invalid map settings".into());
+                let mut h = Harness::builder()
+                    .with_pixels_per_point(1.5)
+                    .with_size(egui::vec2(INITIAL_SIZE[0], INITIAL_SIZE[1]) * (2.0 * scale))
+                    .build_ui_state(
+                        move |ui, app: &mut PlotApp| {
+                            if !styled {
+                                mrtklib_egui_common::setup(ui.ctx());
+                                ui.ctx().all_styles_mut(|style| {
+                                    for font in style.text_styles.values_mut() {
+                                        font.size *= scale;
+                                    }
+                                });
+                                styled = true;
+                            }
+                            app.map_notice_dialog(ui.ctx());
+                        },
+                        app,
+                    );
+                let full = modal_layout(&h, "map notice");
+                assert_modal_contained(&h, &full);
+                assert!(full.extent.max_elem() <= 1.0 / h.ctx.pixels_per_point());
+                let notice = h
+                    .get_by_label("Show this notice when turning Map on")
+                    .rect();
+                assert!(h.get_by_label("Invalid map settings").rect().top() >= notice.bottom());
+                h.set_size(full.outer.size() * 0.75);
+                h.run();
+                let capped = modal_layout(&h, "map notice");
+                assert_modal_contained(&h, &capped);
+                assert!(capped.extent.x > 0.0 && capped.extent.y > 0.0);
+                assert_no_modal_reflow(&full, &capped, 2.0 / h.ctx.pixels_per_point());
+                assert!(h.state().tiles.status().is_empty());
+            }
         }
     }
+
     #[test]
     fn windows_remeasure_after_text_changes() {
         for dialog in [false, true] {
@@ -2987,10 +2963,10 @@ mod layout_contract {
                     }
                 });
                 h.step();
-                assert_plot_layout(&h, h.ctx.content_rect());
+                assert_widget_layout(&h, h.ctx.content_rect());
                 assert_panels(&h);
                 h.run();
-                assert_plot_layout(&h, h.ctx.content_rect());
+                assert_widget_layout(&h, h.ctx.content_rect());
                 assert_panels(&h);
             }
         }
@@ -3111,8 +3087,7 @@ fn osm_enables_cache_in_map_draft_without_disabling_ok_and_cancel_reverts() {
     h.state_mut().options.as_mut().unwrap().disk_cache = false;
     h.run();
     assert!(h.query_by_label("Tile URL ({z}/{x}/{y})").is_some());
-    h.state_mut().options.as_mut().unwrap().tile_preset = crate::map_presets::Preset::OpenStreetMap;
-    h.run();
+    select(&mut h, "Custom", "OpenStreetMap");
     assert!(h.state().options.as_ref().unwrap().disk_cache);
     assert!(h.get_by_label("Disk cache").accesskit_node().is_disabled());
     assert!(!h.get_by_label("OK").accesskit_node().is_disabled());

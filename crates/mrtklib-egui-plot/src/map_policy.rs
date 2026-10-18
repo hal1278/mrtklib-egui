@@ -84,6 +84,7 @@ pub(super) fn metadata<B>(
     response: &Response<B>,
     now: SystemTime,
     days: u32,
+    response_delay: Duration,
 ) -> Metadata {
     let headers = response
         .headers()
@@ -93,21 +94,131 @@ pub(super) fn metadata<B>(
     Metadata {
         policy: CachePolicy::new_options(request, &self::response(&headers, days), now, options()),
         headers,
+        response_delay,
         fetched: now,
         validated: now,
         used: now,
     }
 }
+/// Keep the dependency responsible for validator matching and replacement of
+/// existing stored headers; supplement only the new fields it omits in a 304.
+pub(super) fn revalidated(
+    old: &Metadata,
+    request: &Request<()>,
+    response: &Response<()>,
+    now: SystemTime,
+    days: u32,
+    response_delay: Duration,
+) -> Result<Metadata, String> {
+    let mut response = response.clone();
+    // A validating response without Age starts at zero; do not inherit the old
+    // CDN Age merely because the dependency replaces only supplied headers.
+    if !response.headers().contains_key("age") {
+        response
+            .headers_mut()
+            .insert("age", http::HeaderValue::from_static("0"));
+    }
+    let http_cache_semantics::AfterResponse::NotModified(_, mut merged) =
+        old.policy.after_response(request, &response, now)
+    else {
+        return Err("HTTP 304 did not match the stored tile validator".into());
+    };
+    for name in response.headers().keys() {
+        // The body is reused, so preserve the dependency's representation-field
+        // exclusions and omit connection-specific fields, as required by HTTP.
+        if !merged.headers.contains_key(name)
+            && !matches!(
+                name.as_str(),
+                "content-length"
+                    | "content-encoding"
+                    | "transfer-encoding"
+                    | "content-range"
+                    | "connection"
+                    | "keep-alive"
+                    | "proxy-authenticate"
+                    | "proxy-authorization"
+                    | "te"
+                    | "trailer"
+                    | "upgrade"
+            )
+            && !response
+                .headers()
+                .get_all("connection")
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .flat_map(|v| v.split(','))
+                .any(|v| v.trim().eq_ignore_ascii_case(name.as_str()))
+        {
+            for value in response.headers().get_all(name) {
+                merged.headers.append(name.clone(), value.clone());
+            }
+        }
+    }
+    // The no-expiry heuristic is local, not a server directive. Restore the raw
+    // Cache-Control/Date before reconstructing the policy, so newly supplied
+    // Expires is not shadowed by a synthetic fallback max-age or generated Date.
+    for name in ["cache-control", "date"] {
+        merged.headers.remove(name);
+        if response.headers().contains_key(name) {
+            for value in response.headers().get_all(name) {
+                merged
+                    .headers
+                    .append(http::header::HeaderName::from_static(name), value.clone());
+            }
+        } else {
+            for (_, value) in old
+                .headers
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+            {
+                merged.headers.append(
+                    http::header::HeaderName::from_static(name),
+                    value.parse().map_err(|_| "invalid stored tile headers")?,
+                );
+            }
+        }
+    }
+    let response = Response::from_parts(merged, ());
+    let mut metadata = metadata(request, &response, now, days, response_delay);
+    metadata.fetched = old.fetched;
+    Ok(metadata)
+}
+
 impl Metadata {
+    // The library's age model adds resident time but omits response transit.
+    // Advancing its evaluation clock adds the exact measured delay, including
+    // subsecond time, without resetting server Age or duplicating freshness logic.
+    fn policy_time(&self, now: SystemTime) -> SystemTime {
+        now + self.response_delay
+    }
+    pub fn before_request(&self, request: &Request<()>, now: SystemTime) -> BeforeRequest {
+        self.policy.before_request(request, self.policy_time(now))
+    }
+    pub fn refresh_fallback(&mut self, request: &Request<()>, days: u32) {
+        if !has_directive(&self.headers, "max-age")
+            && !self
+                .headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("expires"))
+            && !matches!(
+                self.before_request(request, self.validated),
+                BeforeRequest::Stale { matches: false, .. }
+            )
+        {
+            self.policy = CachePolicy::new_options(
+                request,
+                &response(&self.headers, days),
+                self.validated,
+                options(),
+            );
+        }
+    }
     /// Age is never reset to implement the validation cooldown.
     pub fn usable(&self, request: &Request<()>, now: SystemTime, days: u32) -> bool {
         if !self.policy.is_storable() {
             return false;
         }
-        if matches!(
-            self.policy.before_request(request, now),
-            BeforeRequest::Fresh(_)
-        ) {
+        if matches!(self.before_request(request, now), BeforeRequest::Fresh(_)) {
             return true;
         }
         if ["no-cache", "no-store", "must-revalidate"]
@@ -123,22 +234,19 @@ impl Metadata {
         };
         // Let the policy enforce matching URI and Vary, even in the SWR path.
         if !matches!(
-            self.policy.before_request(request, now),
+            self.before_request(request, now),
             BeforeRequest::Stale { matches: true, .. }
         ) {
             return false;
         }
-        self.policy.age(now)
+        self.policy.age(self.policy_time(now))
             < self
                 .lifetime(request, days)
                 .saturating_add(Duration::from_secs(window))
     }
     pub fn fresh(&self, request: &Request<()>, now: SystemTime) -> bool {
         self.policy.is_storable()
-            && matches!(
-                self.policy.before_request(request, now),
-                BeforeRequest::Fresh(_)
-            )
+            && matches!(self.before_request(request, now), BeforeRequest::Fresh(_))
     }
     pub fn lifetime(&self, request: &Request<()>, days: u32) -> Duration {
         let mut response = response(&self.headers, days);
@@ -152,12 +260,14 @@ impl Metadata {
     }
     pub fn wake_after(&self, request: &Request<()>, now: SystemTime, days: u32) -> Duration {
         if self.fresh(request, now) {
-            self.policy.time_to_live(now).max(Duration::from_millis(1))
+            self.policy
+                .time_to_live(self.policy_time(now))
+                .max(Duration::from_millis(1))
         } else {
             self.lifetime(request, days)
                 .max(Duration::from_secs(1))
                 .saturating_sub(now.duration_since(self.validated).unwrap_or_default())
-                .max(Duration::from_millis(1))
+                .max(Duration::from_millis(334))
         }
     }
 }
@@ -175,7 +285,7 @@ mod tests {
             );
         }
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_577_836_800);
-        let metadata = metadata(&request, &response, now, days);
+        let metadata = metadata(&request, &response, now, days, Duration::ZERO);
         (request, metadata, now)
     }
     #[test]
