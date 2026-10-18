@@ -820,13 +820,17 @@ References prefixed `rtktrace/` use the `hal1278/rtktrace` repository at commit 
   The private HTTP policy supplies freshness decisions, conditional ETag/Last-Modified request headers and matching-body decisions and header replacement after a 304.
   Cache-Control max-age takes precedence over Expires, and Age remains part of response age.
   Narrow adapters address gaps in `http-cache-semantics` without replacing its policy decisions.
-  Cache-Control directive names are normalized to lower case before policy construction and 304 processing, preserving directive values except numeric delta-seconds saturation.
+  Cache-Control directive names are normalized to lower case before policy construction and 304 processing, preserving nonnumeric values in stored headers.
   Age and numeric cache directive deltas saturate at RFC 9111 section 1.2.2's 2147483648-second overflow sentinel before reaching the library, preventing untrusted server values from overflowing its age arithmetic on the UI thread.
+  HTTP field whitespace is stripped and quoted numeric directive arguments are accepted, but signs, decimals, internal whitespace and malformed quoted numbers are invalid.
+  Every numeric value passed to the policy is canonical plain digits or absent; invalid Age is ignored, and invalid numeric directives are removed.
+  Invalid or repeated max-age, s-maxage or stale-while-revalidate adds no-cache, so invalid freshness information stays stale and cannot become reusable through the no-expiry fallback or stale-while-revalidate.
+  The dependency receives only supported Cache-Control directives, with field-list arguments omitted because it does not implement them, preventing commas within unknown quoted extensions from being parsed as numeric directives.
   Policies loaded from older sidecars are rebuilt from normalized headers on a worker before evaluation or publication to the UI.
   Response delay is measured from sending the request through receipt of response headers and persisted with the tile; the policy's evaluation clock advances by that exact duration, including fractions of a second, so freshness and stale-while-revalidate include transit as well as resident time.
   After the library accepts a 304's validators and replaces existing stored headers, newly introduced end-to-end headers are added while its body-header exclusions and HTTP connection-field exclusions are preserved.
   The rebuilt policy applies new Expires, Cache-Control and Vary fields, and the refreshed sidecar retains the old body and fetch time.
-  An absent Age on validation starts at zero, and the latest validation's response delay replaces the previous delay.
+  An absent or invalid Age on validation starts at zero, a valid newly supplied Age replaces any generated value, and the latest validation's response delay replaces the previous delay.
   Local synthetic fallback max-age and generated Date fields are not mistaken for server directives when rebuilding a policy after a 304.
   A configurable no-expiry heuristic supplies freshness only when neither max-age nor Expires is present, defaulting to seven days and allowing zero.
   This matches OpenStreetMap's documented fallback duration without replacing explicit server expiry information.
@@ -835,7 +839,11 @@ References prefixed `rtktrace/` use the `hal1278/rtktrace` repository at commit 
   Request scheduling uses the server's max-age lifetime, otherwise its Expires lifetime, otherwise the no-expiry setting, independently of Age and cache-reuse prohibitions such as no-cache.
   Every interval has a minimum of 334 ms, derived from the provider rate limit, including max-age=0.
   A bounded history of 8192 URL-template/tile validation timestamps and intervals lives independently of textures and bodies for the running session and survives navigation, texture eviction and in-memory resets.
-  Active history entries are never evicted to admit new requests: if the history is full, requests for new tiles wait until an entry expires.
+  Every validation learned from an HTTP response or disk sidecar is recorded, retaining the newer time when the same tile is already known.
+  When inserting a new tile into a full history, the entry with the oldest validation time is evicted; history capacity never rejects new tile requests or creates workers repeatedly waiting for a slot.
+  The per-tile cooldown holds for the most recent 8192 retained validations, while disk bodies also retain validation times in their sidecars and repopulate history when read.
+  The independent provider rate limit, concurrency cap and visible-only rule bound load even after older history entries are evicted.
+  Tiles already in flight across a reset wait for their owned worker instead of repeatedly starting duplicate workers.
   Successful responses just fetched are displayed in the current visible view even with no-store or no-cache; cache-reuse rules apply when returning to a tile after it leaves that view.
   No-store bodies are discarded when their current presentation ends and are never written to the disk cache.
   The cooldown never resets Age or makes a response fresh: when entering a view, a stored tile forbidden for reuse remains absent until validation is allowed.
@@ -850,7 +858,7 @@ References prefixed `rtktrace/` use the `hal1278/rtktrace` repository at commit 
   All cache reads, writes, size scans, eviction and clearing run off the UI thread.
   Visible texture use updates disk LRU metadata in worker batches, at most once per 30 seconds.
   Exceeding the cap removes the least recently used body/metadata pairs; Clear cache removes cache tile pairs and preserves unrelated files.
-  Clear cache removes textures and bodies but retains the running session's bounded validation history, so clearing cannot cause a burst of repeat requests before their existing intervals expire.
+  Clear cache removes textures and bodies but retains the running session's bounded validation history, preserving cooldowns for its recent tiles; evicted older history remains subject to the provider request caps.
   Requests already in flight still record successful validation after Clear cache, while their bodies are not written back into the cleared cache.
   This body-free history is held in memory, is excluded from the disk size cap, and ends when Plot exits; surviving sidecars supply validation times on the next launch.
   Options shows the resolved path and current measured size once Map has activated the cache, with a Clear cache action for that path.

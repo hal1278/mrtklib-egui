@@ -239,16 +239,31 @@ struct Counts {
     missing: u64,
     errors: u64,
 }
-#[derive(Default)]
 struct Traffic {
     generation: u64,
     visible: Option<HashSet<Tile>>,
     providers: std::collections::BTreeMap<String, (std::time::Instant, Counts)>,
     history: std::collections::HashMap<(String, Tile), Validation>,
+    history_limit: usize,
     in_flight: std::collections::HashMap<(String, Tile), u64>,
     clear_epoch: u64,
     #[cfg(test)]
     admissions: Vec<(Tile, Option<HashSet<Tile>>)>,
+}
+impl Default for Traffic {
+    fn default() -> Self {
+        Self {
+            generation: 0,
+            visible: None,
+            providers: Default::default(),
+            history: Default::default(),
+            history_limit: HISTORY_CAPACITY,
+            in_flight: Default::default(),
+            clear_epoch: 0,
+            #[cfg(test)]
+            admissions: Vec::new(),
+        }
+    }
 }
 struct Validation {
     time: std::time::SystemTime,
@@ -264,6 +279,25 @@ impl Validation {
 impl Traffic {
     fn allowed(&self, generation: u64, tile: Tile) -> bool {
         generation == self.generation && self.visible.as_ref().is_none_or(|v| v.contains(&tile))
+    }
+    fn remember(&mut self, key: (String, Tile), validation: Validation) {
+        if self
+            .history
+            .get(&key)
+            .is_some_and(|old| old.time > validation.time)
+        {
+            return;
+        }
+        if !self.history.contains_key(&key) && self.history.len() >= self.history_limit {
+            let oldest = self
+                .history
+                .iter()
+                .min_by_key(|(_, entry)| entry.time)
+                .map(|(key, _)| key.clone())
+                .expect("history capacity is positive");
+            self.history.remove(&oldest);
+        }
+        self.history.insert(key, validation);
     }
 }
 type SharedDisk = Arc<std::sync::Mutex<disk::Disk>>;
@@ -308,6 +342,8 @@ pub(crate) struct TileLayer {
     visible: Option<HashSet<Tile>>,
     failed: HashSet<Tile>,
     pending: HashSet<(u64, Tile)>,
+    #[cfg(test)]
+    worker_starts: usize,
     sender: mpsc::Sender<Arrival>,
     receiver: mpsc::Receiver<Arrival>,
     pub errors: Vec<String>,
@@ -343,6 +379,8 @@ impl Default for TileLayer {
             visible: None,
             failed: HashSet::new(),
             pending: HashSet::new(),
+            #[cfg(test)]
+            worker_starts: 0,
             sender,
             receiver,
             errors: Vec::new(),
@@ -580,21 +618,23 @@ impl TileLayer {
         }
         let url = self.request_url(tile);
         let now = std::time::SystemTime::now();
-        if self.loaded.contains(&tile)
-            && let Some(history) = self
-                .traffic
-                .lock()
-                .unwrap()
-                .history
-                .get(&(self.url.clone(), tile))
-            && history.active(now)
         {
-            ctx.request_repaint_after(
-                history
-                    .interval
-                    .saturating_sub(now.duration_since(history.time).unwrap_or_default()),
-            );
-            return;
+            let traffic = self.traffic.lock().unwrap();
+            let key = (self.url.clone(), tile);
+            if traffic.in_flight.contains_key(&key) {
+                return;
+            }
+            if (self.loaded.contains(&tile) || self.disk.is_none())
+                && let Some(history) = traffic.history.get(&key)
+                && history.active(now)
+            {
+                ctx.request_repaint_after(
+                    history
+                        .interval
+                        .saturating_sub(now.duration_since(history.time).unwrap_or_default()),
+                );
+                return;
+            }
         }
         if let Some(stored) = self.policies.get(&tile) {
             let metadata = &stored.metadata;
@@ -662,6 +702,10 @@ impl TileLayer {
             }) {
             Ok(_) => {
                 self.pending.insert((generation, tile));
+                #[cfg(test)]
+                {
+                    self.worker_starts += 1;
+                }
             }
             Err(e) => {
                 self.failed.insert(tile);
@@ -867,11 +911,12 @@ impl Job {
                     return false;
                 }
                 let wall = std::time::SystemTime::now();
-                traffic.history.retain(|_, entry| entry.active(wall));
                 let key = (self.template.clone(), self.tile);
-                if traffic.history.contains_key(&key)
+                if traffic
+                    .history
+                    .get(&key)
+                    .is_some_and(|entry| entry.active(wall))
                     || traffic.in_flight.contains_key(&key)
-                    || traffic.history.len() + traffic.in_flight.len() >= HISTORY_CAPACITY
                 {
                     return false;
                 }
@@ -1053,20 +1098,10 @@ impl Job {
             time: metadata.validated,
             interval: metadata.validation_interval(request, self.days),
         };
-        let mut traffic = self.traffic.lock().unwrap();
-        // Entries are body-free and bounded; active entries are never evicted
-        // to make room for requests, including after Clear cache or a reset.
-        let key = (self.template.clone(), self.tile);
-        if traffic
-            .history
-            .get(&key)
-            .is_none_or(|old| old.time <= validation.time)
-            && (traffic.history.len() + traffic.in_flight.len() < HISTORY_CAPACITY
-                || traffic.in_flight.contains_key(&key)
-                || traffic.history.contains_key(&key))
-        {
-            traffic.history.insert(key, validation);
-        }
+        self.traffic
+            .lock()
+            .unwrap()
+            .remember((self.template.clone(), self.tile), validation);
     }
 }
 struct Fetched {
@@ -1197,14 +1232,10 @@ pub(crate) mod tests {
         pub fn new() -> Self {
             Self::with_cache_headers("")
         }
-        pub fn with_cache_headers(headers: &'static str) -> Self {
+        pub fn with_cache_headers(headers: &str) -> Self {
             Self::with_responses(headers, headers, Duration::ZERO)
         }
-        fn with_responses(
-            headers: &'static str,
-            validation_headers: &'static str,
-            delay: Duration,
-        ) -> Self {
+        fn with_responses(headers: &str, validation_headers: &str, delay: Duration) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             listener.set_nonblocking(true).unwrap();
             let url = format!(
@@ -1216,6 +1247,8 @@ pub(crate) mod tests {
             let log = Arc::new(std::sync::Mutex::new(Vec::new()));
             let request_log = log.clone();
             let (stop, receive) = mpsc::channel();
+            let headers = headers.to_owned();
+            let validation_headers = validation_headers.to_owned();
             let thread = std::thread::spawn(move || {
                 let image = image::RgbaImage::from_pixel(2, 2, image::Rgba([1, 2, 3, 255]));
                 let mut png = std::io::Cursor::new(Vec::new());
@@ -1268,9 +1301,9 @@ pub(crate) mod tests {
                                 ("200 OK", png.get_ref().as_slice())
                             };
                             let headers = if status.starts_with("304") {
-                                validation_headers
+                                &validation_headers
                             } else {
-                                headers
+                                &headers
                             };
                             std::thread::sleep(delay);
                             let header = format!(
@@ -2147,46 +2180,54 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(directory).unwrap();
     }
     #[test]
-    fn huge_age_is_stale_and_safe_in_ui_evaluation_and_disk_readback() {
-        let server = Server::with_cache_headers(
-            "Cache-Control: Max-Age=60\r\nAge: 18446744073709551615\r\n",
-        );
-        let directory = temp();
-        let options = cache_options(&server, &directory);
-        let ctx = egui::Context::default();
-        let mut layer = TileLayer::default();
-        layer.configure_options(&options, Ok(directory.clone()));
-        let origin = llh_to_ecef([35.0, 139.0, 0.0]);
-        let bounds = Bounds {
-            x: Range::new(-1.0, 1.0),
-            y: Range::new(-1.0, 1.0),
-        };
-        layer.images(&ctx, origin, bounds, 500.0);
-        wait(&mut layer, &ctx);
-        // Trigger the exact UI path after Age plus resident time used to overflow.
-        std::thread::sleep(Duration::from_millis(1100));
-        layer.images(&ctx, origin, bounds, 500.0);
-        for (tile, stored) in &layer.policies {
-            let request = policy::request(&tile_url(&server.url, *tile)).unwrap();
-            assert!(
-                !stored
-                    .metadata
-                    .fresh(&request, std::time::SystemTime::now())
-            );
-            let mut persisted = disk::Disk::new(directory.clone(), u64::MAX)
-                .read(&server.url, *tile, std::time::SystemTime::now())
-                .unwrap()
-                .unwrap();
-            persisted.metadata.refresh_fallback(&request, 7);
-            assert!(
-                !persisted
-                    .metadata
-                    .fresh(&request, std::time::SystemTime::now())
-            );
+    fn huge_and_invalid_age_are_safe_in_ui_evaluation_and_disk_readback() {
+        for (age, fresh) in [
+            ("18446744073709551615", false),
+            ("+18446744073709551615", true),
+        ] {
+            let server =
+                Server::with_cache_headers(&format!("Cache-Control: Max-Age=60\r\nAge: {age}\r\n"));
+            let directory = temp();
+            let options = cache_options(&server, &directory);
+            let ctx = egui::Context::default();
+            let mut layer = TileLayer::default();
+            layer.configure_options(&options, Ok(directory.clone()));
+            let origin = llh_to_ecef([35.0, 139.0, 0.0]);
+            let bounds = Bounds {
+                x: Range::new(-1.0, 1.0),
+                y: Range::new(-1.0, 1.0),
+            };
+            layer.images(&ctx, origin, bounds, 500.0);
+            wait(&mut layer, &ctx);
+            // Exercise UI evaluation after resident time made either overflow
+            // spelling panic; the leading-plus spelling is now ignored.
+            std::thread::sleep(Duration::from_millis(1100));
+            layer.images(&ctx, origin, bounds, 500.0);
+            assert!(!layer.policies.is_empty());
+            for (tile, stored) in &layer.policies {
+                let request = policy::request(&tile_url(&server.url, *tile)).unwrap();
+                assert_eq!(
+                    stored
+                        .metadata
+                        .fresh(&request, std::time::SystemTime::now()),
+                    fresh
+                );
+                let mut persisted = disk::Disk::new(directory.clone(), u64::MAX)
+                    .read(&server.url, *tile, std::time::SystemTime::now())
+                    .unwrap()
+                    .unwrap();
+                persisted.metadata.refresh_fallback(&request, 7);
+                assert_eq!(
+                    persisted
+                        .metadata
+                        .fresh(&request, std::time::SystemTime::now()),
+                    fresh
+                );
+            }
+            wait(&mut layer, &ctx);
+            assert!(layer.errors.is_empty(), "{:?}", layer.errors);
+            std::fs::remove_dir_all(directory).unwrap();
         }
-        wait(&mut layer, &ctx);
-        assert!(layer.errors.is_empty(), "{:?}", layer.errors);
-        std::fs::remove_dir_all(directory).unwrap();
     }
     #[test]
     fn validation_history_survives_invisible_arrivals_eviction_reset_and_clear() {
@@ -2310,6 +2351,10 @@ pub(crate) mod tests {
         wait(&mut layer, &ctx);
         assert_eq!(server.requests.load(Ordering::SeqCst), 1);
         assert!(layer.traffic.lock().unwrap().in_flight.is_empty());
+        assert_eq!(
+            layer.worker_starts, 1,
+            "reset views wait for the owned request without duplicate workers"
+        );
     }
     #[test]
     fn clear_during_fetch_keeps_history_and_does_not_restore_cleared_bodies() {
@@ -2357,48 +2402,214 @@ pub(crate) mod tests {
         }
     }
     #[test]
-    fn full_validation_history_waits_instead_of_evicting_active_entries() {
-        let server = Server::with_cache_headers("Cache-Control: max-age=60\r\n");
-        let ctx = egui::Context::default();
-        let mut layer = TileLayer::default();
-        layer.configure(&server.url);
-        let now = std::time::SystemTime::now();
-        for x in 0..HISTORY_CAPACITY as u32 {
-            layer.traffic.lock().unwrap().history.insert(
-                (server.url.clone(), Tile { z: 18, x, y: 1 }),
-                Validation {
-                    time: now,
-                    interval: Duration::from_secs(60),
-                },
+    fn sessions_beyond_history_capacity_keep_loading_without_worker_churn() {
+        const LIMIT: usize = 3;
+        const TOTAL: usize = LIMIT * 4;
+        for disk_cache in [false, true] {
+            let server = Server::with_cache_headers(
+                "Cache-Control: max-age=60, stale-while-revalidate=300\r\nAge: 100\r\n",
             );
+            let directory = temp();
+            let mut options = cache_options(&server, &directory);
+            options.disk_cache = disk_cache;
+            let ctx = egui::Context::default();
+            let mut layer = TileLayer::default();
+            layer.configure_options(&options, Ok(directory.clone()));
+            layer.traffic.lock().unwrap().history_limit = LIMIT;
+            let tiles = (0..TOTAL as u32)
+                .map(|x| Tile { z: 18, x, y: 1 })
+                .collect::<Vec<_>>();
+            let start = std::time::Instant::now();
+            for (index, tile) in tiles.iter().enumerate() {
+                let visible = Some(HashSet::from([*tile]));
+                layer.visible = visible.clone();
+                layer.traffic.lock().unwrap().visible = visible;
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                loop {
+                    layer.request(*tile, &ctx);
+                    layer.poll(&ctx);
+                    assert!(layer.pending.len() <= CONCURRENT);
+                    if layer.cache.iter().any(|(t, _)| t == tile) {
+                        break;
+                    }
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "new tiles must load after history fills"
+                    );
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                assert_eq!(
+                    layer.worker_starts,
+                    index + 1,
+                    "one worker per new tile, including while rate limited"
+                );
+                let traffic = layer.traffic.lock().unwrap();
+                assert_eq!(traffic.history.len(), (index + 1).min(LIMIT));
+                for recent in &tiles[(index + 1).saturating_sub(LIMIT)..=index] {
+                    assert!(traffic.history.contains_key(&(server.url.clone(), *recent)));
+                }
+            }
+            assert_eq!(server.requests.load(Ordering::SeqCst), TOTAL);
+            assert!(
+                layer.worker_starts
+                    <= CONCURRENT
+                        + (start.elapsed().as_nanos() / REQUEST_INTERVAL.as_nanos()) as usize
+            );
+            assert!(
+                server
+                    .log
+                    .lock()
+                    .unwrap()
+                    .windows(2)
+                    .all(|p| p[1].0.duration_since(p[0].0) >= Duration::from_millis(320))
+            );
+            for (tile, visible) in &layer.traffic.lock().unwrap().admissions {
+                assert!(visible.as_ref().unwrap().contains(tile));
+            }
+            let recent = &tiles[TOTAL - LIMIT..];
+            layer.visible = Some(recent.iter().copied().collect());
+            layer.traffic.lock().unwrap().visible = layer.visible.clone();
+            for _ in 0..100 {
+                for tile in recent {
+                    layer.request(*tile, &ctx);
+                }
+                layer.poll(&ctx);
+            }
+            assert_eq!(layer.worker_starts, TOTAL);
+            layer.clear_disk(Ok(directory.clone()), &ctx);
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while layer.maintenance_pending {
+                assert!(std::time::Instant::now() < deadline);
+                layer.poll(&ctx);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            layer.visible = Some(recent.iter().copied().collect());
+            layer.traffic.lock().unwrap().visible = layer.visible.clone();
+            for tile in recent {
+                layer.request(*tile, &ctx);
+                wait(&mut layer, &ctx);
+            }
+            let starts_after_clear = layer.worker_starts;
+            assert!(
+                starts_after_clear <= TOTAL + if disk_cache { LIMIT } else { 0 },
+                "at most one cache lookup per recent tile after clearing bodies"
+            );
+            for _ in 0..100 {
+                for tile in recent {
+                    layer.request(*tile, &ctx);
+                }
+                layer.poll(&ctx);
+            }
+            assert_eq!(
+                layer.worker_starts, starts_after_clear,
+                "no repeated workers while recent tiles cool down after Clear"
+            );
+            assert_eq!(server.requests.load(Ordering::SeqCst), TOTAL);
+            assert!(layer.errors.is_empty(), "{:?}", layer.errors);
+            std::fs::remove_dir_all(directory).unwrap();
         }
+    }
+    #[test]
+    fn full_history_always_learns_sidecars_and_admits_new_tiles() {
+        let server = Server::with_cache_headers("Cache-Control: max-age=60\r\nAge: 100\r\n");
+        let directory = temp();
+        let options = cache_options(&server, &directory);
+        let ctx = egui::Context::default();
         let tile = Tile {
             z: 18,
             x: HISTORY_CAPACITY as u32,
             y: 1,
         };
+        let request = policy::request(&tile_url(&server.url, tile)).unwrap();
+        let response = http::Response::builder()
+            .header("cache-control", "max-age=60")
+            .header("age", "100")
+            .body(())
+            .unwrap();
+        let now = std::time::SystemTime::now();
+        let image = image::RgbaImage::from_pixel(2, 2, image::Rgba([1, 2, 3, 255]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        let stored = disk::Stored {
+            bytes: bytes.into_inner(),
+            metadata: policy::metadata(&request, &response, now, 7, Duration::ZERO),
+        };
+        disk::Disk::new(directory.clone(), u64::MAX)
+            .write(&server.url, tile, &stored)
+            .unwrap();
+        let mut layer = TileLayer::default();
+        layer.configure_options(&options, Ok(directory.clone()));
+        {
+            let mut traffic = layer.traffic.lock().unwrap();
+            traffic.visible = None;
+            for x in 0..HISTORY_CAPACITY as u32 {
+                traffic.remember(
+                    (server.url.clone(), Tile { z: 18, x, y: 1 }),
+                    Validation {
+                        time: now - Duration::from_secs(HISTORY_CAPACITY as u64 - u64::from(x)),
+                        interval: Duration::from_secs(7 * 86400),
+                    },
+                );
+            }
+        }
         layer.request(tile, &ctx);
         wait(&mut layer, &ctx);
+        assert_eq!(
+            server.requests.load(Ordering::SeqCst),
+            0,
+            "sidecar is still cooling down"
+        );
+        {
+            let traffic = layer.traffic.lock().unwrap();
+            assert_eq!(traffic.history.len(), HISTORY_CAPACITY);
+            assert_eq!(
+                traffic.history[&(server.url.clone(), tile)].time,
+                now,
+                "always insert learned sidecar times when full"
+            );
+            assert!(
+                !traffic
+                    .history
+                    .contains_key(&(server.url.clone(), Tile { z: 18, x: 0, y: 1 })),
+                "oldest validation is evicted"
+            );
+        }
+        layer.clear_disk(Ok(directory.clone()), &ctx);
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while layer.maintenance_pending {
+            assert!(std::time::Instant::now() < deadline);
+            layer.poll(&ctx);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        layer.traffic.lock().unwrap().visible = None;
+        let starts = layer.worker_starts;
+        for _ in 0..20 {
+            layer.request(tile, &ctx);
+            wait(&mut layer, &ctx);
+        }
         assert_eq!(server.requests.load(Ordering::SeqCst), 0);
-        assert_eq!(
-            layer.traffic.lock().unwrap().history.len(),
-            HISTORY_CAPACITY
-        );
-        layer
-            .traffic
-            .lock()
-            .unwrap()
-            .history
-            .get_mut(&(server.url.clone(), Tile { z: 18, x: 0, y: 1 }))
-            .unwrap()
-            .time = now - Duration::from_secs(61);
-        layer.request(tile, &ctx);
+        assert!(layer.worker_starts <= starts + 1);
+        let next = Tile {
+            x: tile.x + 1,
+            ..tile
+        };
+        layer.request(next, &ctx);
         wait(&mut layer, &ctx);
-        assert_eq!(server.requests.load(Ordering::SeqCst), 1);
         assert_eq!(
-            layer.traffic.lock().unwrap().history.len(),
-            HISTORY_CAPACITY
+            server.requests.load(Ordering::SeqCst),
+            1,
+            "the production history limit must never reject a new tile"
         );
+        let traffic = layer.traffic.lock().unwrap();
+        assert_eq!(traffic.history.len(), HISTORY_CAPACITY);
+        for recent in [tile, next] {
+            assert!(
+                traffic.history[&(server.url.clone(), recent)].active(std::time::SystemTime::now())
+            );
+        }
+        drop(traffic);
+        assert!(layer.errors.is_empty(), "{:?}", layer.errors);
+        std::fs::remove_dir_all(directory).unwrap();
     }
     #[test]
     fn unwritable_cache_reports_one_error_and_keeps_fetching_without_disk() {
