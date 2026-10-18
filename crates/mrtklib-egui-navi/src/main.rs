@@ -55,11 +55,15 @@ impl Navi {
     fn draw(&mut self, ui: &mut egui::Ui) {
         let view = self.controller.view();
         egui::CentralPanel::default().show(ui, |ui| {
+            let top = ui.cursor().top();
             for time in &view.times {
-                ui.label(
-                    RichText::new(time)
-                        .monospace()
-                        .color(color(view.time_color)),
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(time)
+                            .monospace()
+                            .color(color(view.time_color)),
+                    )
+                    .extend(),
                 );
             }
             ui.separator();
@@ -73,7 +77,7 @@ impl Navi {
                 ui.label(RichText::new(&view.solution).color(color(view.solution_color)));
             });
             position_rows(ui, &view.rows);
-            ui.monospace(&view.quality);
+            ui.add(egui::Label::new(RichText::new(&view.quality).monospace()).extend());
             ui.separator();
             ui.horizontal(|ui| {
                 if ui
@@ -94,6 +98,14 @@ impl Navi {
                 }
             });
             ui.separator();
+            // The fixed display and action rows plus three status lines remain usable.
+            layout::minimum_window_size(
+                ui,
+                egui::vec2(
+                    main_width(ui, &view),
+                    ui.cursor().top() - top + ui.text_style_height(&egui::TextStyle::Body) * 3.0,
+                ) + egui::Frame::central_panel(ui.style()).total_margin().sum(),
+            );
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.label(&view.status);
             });
@@ -114,7 +126,7 @@ impl Navi {
         let mut cancel = false;
         if let Some(dialog) = &mut self.controller.overwrite_dialog {
             // The modal is drawn inside the compact navi window: bound it by the window,
-            // wrap long paths and scroll them, so that the buttons always stay visible.
+            // scroll long paths on both axes, so the layout and buttons stay in place.
             layout::modal(ui.ctx(), egui::Id::new("overwrite outputs")).show(ui.ctx(), |ui| {
                 let width = labels
                     .iter()
@@ -133,7 +145,7 @@ impl Navi {
                     ));
                 ui.set_width(width.min(layout::modal_size(ui).x));
                 ui.heading("Existing output files");
-                layout::modal_body(ui, [false, true], None, |ui| {
+                layout::modal_body(ui, width, None, |ui| {
                     ui.label(format!("Working directory: {directory}"));
                     for (row, label) in dialog.paths.iter_mut().zip(labels) {
                         ui.group(|ui| {
@@ -156,6 +168,46 @@ impl Navi {
             self.controller.confirm_overwrite();
         }
     }
+}
+
+fn main_width(ui: &egui::Ui, view: &view::View) -> f32 {
+    let label = view
+        .rows
+        .iter()
+        .map(|(label, _)| layout::text_width(ui, label, egui::TextStyle::Body))
+        .fold(0.0, f32::max);
+    let value = view
+        .rows
+        .iter()
+        .map(|(_, value)| layout::text_width(ui, value, egui::TextStyle::Monospace))
+        .fold(0.0, f32::max);
+    let positions = label + ui.spacing().item_spacing.x + value;
+    let solution = layout::row_width(
+        ui,
+        &[
+            ui.text_style_height(&egui::TextStyle::Body) * 0.75,
+            layout::text_width(ui, &view.solution_label, egui::TextStyle::Body),
+            layout::text_width(ui, &view.solution, egui::TextStyle::Body),
+        ],
+    );
+    let actions = layout::row_width(
+        ui,
+        &[
+            layout::button_size(ui, &["Start", "Stop"]).x,
+            layout::button_size(ui, &[&view.options_label]).x,
+            layout::button_size(ui, &[&view.exit_label]).x,
+        ],
+    );
+    view.times
+        .iter()
+        .map(|time| layout::text_width(ui, time, egui::TextStyle::Monospace))
+        .chain([
+            positions,
+            solution,
+            actions,
+            layout::text_width(ui, &view.quality, egui::TextStyle::Monospace),
+        ])
+        .fold(0.0, f32::max)
 }
 
 fn position_rows(ui: &mut egui::Ui, rows: &[(String, String); 4]) -> [(egui::Rect, egui::Rect); 4] {

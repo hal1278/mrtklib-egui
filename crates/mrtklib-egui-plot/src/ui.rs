@@ -767,7 +767,7 @@ impl PlotApp {
             self.drag = None;
         }
     }
-    fn controls_height(&self, ui: &egui::Ui) -> f32 {
+    fn control_widths(&self, ui: &egui::Ui) -> Vec<f32> {
         let kind = self.controller.settings.plot;
         let mut widths = vec![layout::combo_width(ui, &[PLOTS[kind]])];
         widths.extend(["1", "2", "1-2"].map(|s| button_size(ui, &[s]).x));
@@ -819,10 +819,13 @@ impl PlotApp {
             )
             .x,
         );
-        let available = ui.available_width() - panel_margin(ui).x;
+        widths
+    }
+    fn controls_height(&self, ui: &egui::Ui, width: f32) -> f32 {
+        let available = width - panel_margin(ui).x;
         let mut rows = 1;
         let mut used = 0.0;
-        for width in widths {
+        for width in self.control_widths(ui) {
             if used > 0.0 && used + width > available {
                 rows += 1;
                 used = 0.0;
@@ -1216,7 +1219,7 @@ impl PlotApp {
             ui.set_width(width.min(layout::modal_size(ui).x));
             ui.heading("Options");
             let error = self.options_error.as_ref().map(|e| mask(e, &[]));
-            layout::modal_body(ui, [true, true], error.as_deref(), |ui| {
+            layout::modal_body(ui, width, error.as_deref(), |ui| {
                 ui.set_min_width(width);
                 let columns: [egui::Rect; 3] = ui
                     .horizontal_top(|ui| {
@@ -1401,9 +1404,6 @@ impl PlotApp {
                         .desired_width(block.width()),
                 );
             });
-            if let Some(e) = &error {
-                ui.add(egui::Label::new(egui::RichText::new(e).color(Color32::RED)).wrap());
-            }
             ui.horizontal(|ui| {
                 ok = ui.button("OK").clicked();
                 cancel = ui.button("Cancel").clicked();
@@ -1687,6 +1687,31 @@ impl PlotApp {
             self.controller.absolute_origin().err()
         }
     }
+    fn origin_text(&self) -> Option<String> {
+        if self.controller.settings.plot == 2 {
+            None
+        } else if self
+            .controller
+            .dataset_at(self.controller.selection.primary())
+            .is_some_and(|d| d.relative)
+        {
+            Some("Origin: file ENU baseline".into())
+        } else {
+            self.controller
+                .origin(&self.controller.settings.options)
+                .ok()
+                .map(|origin| {
+                    format!(
+                        "Origin: {}   {}",
+                        ORIGINS[self.controller.settings.options.origin],
+                        llh_text(
+                            ecef_to_llh(origin.position),
+                            self.controller.settings.options.dms
+                        ),
+                    )
+                })
+        }
+    }
     fn graphs(&mut self, ui: &mut egui::Ui) {
         if (0..2).all(|slot| {
             self.controller
@@ -1708,23 +1733,8 @@ impl PlotApp {
         } else {
             [true; 3]
         };
-        if kind != 2 {
-            if self
-                .controller
-                .dataset_at(self.controller.selection.primary())
-                .is_some_and(|d| d.relative)
-            {
-                ui.label("Origin: file ENU baseline");
-            } else if let Ok(origin) = self.controller.origin(&self.controller.settings.options) {
-                ui.label(format!(
-                    "Origin: {}   {}",
-                    ORIGINS[self.controller.settings.options.origin],
-                    llh_text(
-                        ecef_to_llh(origin.position),
-                        self.controller.settings.options.dms
-                    )
-                ));
-            }
+        if let Some(origin) = self.origin_text() {
+            ui.label(origin);
         }
 
         let panels = if kind == 0 {
@@ -2061,19 +2071,100 @@ impl PlotApp {
         }
         *response.transform.frame()
     }
+    fn status_height(&self, ui: &egui::Ui) -> f32 {
+        let lines = self.summary().lines().count() + 1 + usize::from(self.controller.loading);
+        let text = lines as f32
+            * (ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y);
+        text.max(row_height(ui) * 2.0 + ui.spacing().item_spacing.y)
+            + panel_margin(ui).y
+            + ui.spacing().scroll.floating_allocated_width
+    }
+    fn minimum_size(&self, ui: &egui::Ui) -> egui::Vec2 {
+        let gap = ui.spacing().item_spacing;
+        let panel = panel_margin(ui);
+        let central = egui::Frame::central_panel(ui.style()).total_margin().sum();
+        // Each equal path cell retains its slot prefix, an elision mark and its rate button.
+        let paths: Vec<_> = (0..2)
+            .filter(|slot| self.controller.last_file(*slot).is_some())
+            .collect();
+        let path_width = paths
+            .iter()
+            .map(|slot| {
+                layout::row_width(
+                    ui,
+                    &[
+                        text_width(ui, &format!("[{}] …", slot + 1), egui::TextStyle::Body),
+                        button_size(ui, &[&self.controller.rate_text(*slot)]).x,
+                    ],
+                )
+            })
+            .fold(0.0, f32::max);
+        let menus = layout::row_width(
+            ui,
+            &[
+                button_size(ui, &["File"]).x,
+                button_size(ui, &["Options"]).x,
+            ],
+        );
+        let menu_row = menus + paths.len() as f32 * (path_width + gap.x);
+        let status_row =
+            status_controls_width(ui, self.info_items().len()) + ui.spacing().interact_size.x;
+        let toolbar_item = self.control_widths(ui).into_iter().fold(0.0, f32::max);
+        // Leave a timestamp and numeric-axis label across the canvas, and three Body
+        // lines inside every panel in addition to its two axis-label lines.
+        let canvas_width = text_width(ui, "0000/00/00 00:00:00", egui::TextStyle::Small)
+            + text_width(ui, "-000.0", egui::TextStyle::Small)
+            + ui.text_style_height(&egui::TextStyle::Body) * 2.0;
+        let width =
+            (menu_row.max(status_row).max(toolbar_item) + panel.x).max(canvas_width + central.x);
+        let count = if self.controller.settings.plot == 0 {
+            1
+        } else {
+            self.controller
+                .settings
+                .components
+                .iter()
+                .filter(|enabled| **enabled)
+                .count()
+                .max(1)
+        };
+        let origin = self.origin_text().map_or(0.0, |text| {
+            egui::WidgetText::from(text)
+                .into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Wrap),
+                    width - central.x,
+                    egui::TextStyle::Body,
+                )
+                .size()
+                .y
+                + gap.y
+        });
+        let canvas_height = count as f32
+            * (ui.text_style_height(&egui::TextStyle::Body) * 3.0
+                + ui.text_style_height(&egui::TextStyle::Small) * 2.0)
+            + count.saturating_sub(1) as f32 * gap.y
+            + origin
+            + central.y;
+        let scroll =
+            if self.playback.show_track && self.playback_count() > 0 && self.data_selected() {
+                row_height(ui) + panel.y
+            } else {
+                0.0
+            };
+        egui::vec2(
+            width,
+            self.controls_height(ui, width) + scroll + self.status_height(ui) + canvas_height,
+        )
+    }
     fn draw(&mut self, ui: &mut egui::Ui) {
+        layout::minimum_window_size(ui, self.minimum_size(ui));
         egui::Panel::top("plot controls")
-            .exact_size(self.controls_height(ui))
+            .exact_size(self.controls_height(ui, ui.available_width()))
             .show(ui, |ui| self.controls(ui));
         self.time_scroll(ui);
         self.remember_error();
-        let lines = self.summary().lines().count() + 1 + usize::from(self.controller.loading);
-        let text_height = lines as f32
-            * (ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y);
-        let buttons_height = row_height(ui) * 2.0 + ui.spacing().item_spacing.y;
-        let status_height = text_height.max(buttons_height)
-            + panel_margin(ui).y
-            + ui.spacing().scroll.floating_allocated_width;
+        let status_height = self.status_height(ui);
         egui::Panel::bottom("plot status")
             .exact_size(status_height)
             .show(ui, |ui| {
@@ -2081,14 +2172,7 @@ impl PlotApp {
                     let items = self.info_items();
                     let percent_size = button_size(ui, &["% Interval", "% Epochs"]);
                     let coordinate_size = button_size(ui, &["LLH", "ENU"]);
-                    let info_width = if items.is_empty() {
-                        0.0
-                    } else {
-                        button_size(ui, &[&format!("⚠ {}", items.len())]).x
-                            + ui.spacing().item_spacing.x
-                    };
-                    let controls = percent_size.x.max(coordinate_size.x + info_width)
-                        + ui.spacing().item_spacing.x;
+                    let controls = status_controls_width(ui, items.len());
                     self.status_width = (ui.available_width() - controls).max(1.0);
                     self.status_measure = Some((
                         ui.painter().clone(),
@@ -2632,6 +2716,19 @@ mod tests;
 /// Name of the displayed time system (data are held in GPST).
 fn time_label(o: &crate::settings::Options) -> &'static str {
     if o.utc && !o.week_time { "UTC" } else { "GPST" }
+}
+
+fn status_controls_width(ui: &egui::Ui, info_count: usize) -> f32 {
+    let coordinate = button_size(ui, &["LLH", "ENU"]).x;
+    let info = if info_count == 0 {
+        0.0
+    } else {
+        button_size(ui, &[&format!("⚠ {info_count}")]).x + ui.spacing().item_spacing.x
+    };
+    button_size(ui, &["% Interval", "% Epochs"])
+        .x
+        .max(coordinate + info)
+        + ui.spacing().item_spacing.x
 }
 
 fn panel_margin(ui: &egui::Ui) -> egui::Vec2 {

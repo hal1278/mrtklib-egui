@@ -47,6 +47,32 @@ pub fn choice_height(ui: &egui::Ui, count: usize) -> f32 {
     count as f32 * (row_height(ui) + ui.spacing().item_spacing.y)
 }
 
+pub fn row_width(ui: &egui::Ui, widths: &[f32]) -> f32 {
+    widths.iter().sum::<f32>() + ui.spacing().item_spacing.x * widths.len().saturating_sub(1) as f32
+}
+
+/// Publish measurements in logical points, and grow a viewport whose new minimum
+/// exceeds its current size (also when the font or display scale changes).
+pub fn minimum_window_size(ui: &egui::Ui, size: egui::Vec2) {
+    let ctx = ui.ctx();
+    let pixels = ctx.pixels_per_point();
+    let size = (size * pixels).ceil() / pixels;
+    let measurement = (size, pixels, ui.style().text_styles.clone());
+    let changed = ctx.data_mut(|data| {
+        let previous = data.get_temp_mut_or_default::<Option<_>>(egui::Id::new("window minimum"));
+        let changed = previous.as_ref() != Some(&measurement);
+        *previous = Some(measurement);
+        changed
+    });
+    if changed {
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(size));
+    }
+    let current = ctx.content_rect().size();
+    if current.x < size.x || current.y < size.y {
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(current.max(size)));
+    }
+}
+
 /// Available modal content, after its frame and a style-derived gap on every side.
 pub fn modal_size(ui: &egui::Ui) -> egui::Vec2 {
     let frame = egui::Frame::popup(ui.style()).total_margin();
@@ -60,42 +86,33 @@ pub fn modal_size(ui: &egui::Ui) -> egui::Vec2 {
         .max(egui::Vec2::ZERO)
 }
 
-/// Reserve heading, footer and an optional validation message outside a scrolling body.
-pub fn modal_body_height(ui: &egui::Ui, error: Option<&str>) -> f32 {
-    let error_height = error.map_or(0.0, |text| {
-        egui::WidgetText::from(egui::RichText::new(text))
-            .into_galley(
-                ui,
-                Some(egui::TextWrapMode::Wrap),
-                ui.available_width(),
-                TextStyle::Body,
-            )
-            .size()
-            .y
-    });
-    // Heading/body/footer have two gaps; an error between body and footer adds one.
-    let gaps = 2 + usize::from(error.is_some());
-    (modal_size(ui).y
-        - ui.min_rect().height()
-        - row_height(ui)
-        - error_height
-        - ui.spacing().item_spacing.y * gaps as f32)
+/// Reserve the heading, footer and their two gaps outside the scrolling body.
+fn modal_body_height(ui: &egui::Ui) -> f32 {
+    (modal_size(ui).y - ui.min_rect().height() - row_height(ui) - ui.spacing().item_spacing.y * 2.0)
         .max(0.0)
 }
 
-/// Scroll only the modal body, retaining its heading, validation and footer.
+/// Scroll the measured, non-reflowing body, retaining the heading and footer.
 /// Expose its viewport and scroll extent to accessibility clients as well.
 pub fn modal_body<R>(
     ui: &mut egui::Ui,
-    axes: [bool; 2],
+    width: f32,
     error: Option<&str>,
     content: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    let body = egui::ScrollArea::new(axes)
+    let body = egui::ScrollArea::both()
         .id_salt("modal body")
+        .min_scrolled_width(0.0)
         .min_scrolled_height(0.0)
-        .max_height(modal_body_height(ui, error))
-        .show(ui, |ui| (ui.unique_id(), content(ui)));
+        .max_height(modal_body_height(ui))
+        .show(ui, |ui| {
+            ui.set_width(width);
+            let result = content(ui);
+            if let Some(error) = error {
+                ui.colored_label(egui::Color32::DARK_RED, error);
+            }
+            (ui.unique_id(), result)
+        });
     ui.ctx().accesskit_node_builder(body.inner.0, |node| {
         node.set_role(egui::accesskit::Role::ScrollView);
         let rect = body.inner_rect;
@@ -131,7 +148,10 @@ impl Modal {
         content: impl FnOnce(&mut egui::Ui) -> R,
     ) -> egui::ModalResponse<R> {
         let previous = ctx.memory(|memory| memory.area_rect(self.id));
-        let response = self.inner.show(ctx, content);
+        let response = self.inner.show(ctx, |ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            content(ui)
+        });
         // Area anchors use the previous size. Keep repainting until a content
         // or font change has also settled the centred position.
         if previous != Some(response.response.rect) {

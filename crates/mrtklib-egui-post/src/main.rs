@@ -1,6 +1,7 @@
 //! RTKPOST equivalent. Skeleton: an empty window.
 
 use eframe::egui;
+use mrtklib_egui_common::layout;
 
 const INITIAL_SIZE: [f32; 2] = [360.0, 120.0];
 
@@ -19,7 +20,18 @@ impl eframe::App for App {
 impl App {
     fn draw(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.label("RTKPOST equivalent: not implemented yet.");
+            let text = "RTKPOST equivalent: not implemented yet.";
+            let button = layout::button_size(ui, &["Exit"]);
+            layout::minimum_window_size(
+                ui,
+                egui::vec2(
+                    layout::text_width(ui, text, egui::TextStyle::Body).max(button.x),
+                    ui.text_style_height(&egui::TextStyle::Body)
+                        + ui.spacing().item_spacing.y
+                        + button.y,
+                ) + egui::Frame::central_panel(ui.style()).total_margin().sum(),
+            );
+            ui.add(egui::Label::new(text).extend());
             if ui.button("Exit").clicked() {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
