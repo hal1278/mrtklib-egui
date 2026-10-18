@@ -22,9 +22,10 @@ A dropped solution file targets Solution-2 when Data 2 alone is selected, otherw
 Reload and Clear cover both files.
 GUI settings use the same settings-directory override described below.
 
-In Plot Options, configure a tile URL template containing `{z}`, `{x}` and `{y}`, plus attribution text, then enable Map on Gnd Trk for absolute solution data.
-Both fields default to empty.
-Supply your own tile server and follow its terms of use, including attribution; tiles are cached in memory only.
+Plot's optional Map background offers OpenStreetMap (the default), GSI pale/standard/photo and a Custom XYZ URL with attribution.
+Turning Map on shows provider terms and cache options; Map starts off and makes no tile requests or cache accesses until enabled.
+The disk cache defaults to 500 MB in `<settings directory>/<executable stem>-map-cache`, uses server freshness and conditional requests, and can be relocated or cleared in Options.
+OpenStreetMap requires the cache; only visible tiles are fetched, with attribution displayed on the map and no bulk-download feature.
 
 Windows is not supported yet: `mrtk run` needs the MRTKLIB Windows port first.
 

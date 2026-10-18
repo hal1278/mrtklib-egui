@@ -1,4 +1,5 @@
 //! GUI JSON settings, independent of MRTKLIB configuration.
+use crate::map_presets::Preset;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -60,6 +61,13 @@ pub(crate) struct Options {
     pub y_range: f64,
     pub anim_cycle: i32,
     pub ref_cycle: u32,
+    pub tile_preset: Preset,
+    pub disk_cache: bool,
+    pub cache_directory: String,
+    pub cache_size_mb: u32,
+    pub cache_fallback_days: u32,
+    pub show_map_notice: bool,
+    pub map_notice_seen: bool,
     pub tile_url: String,
     pub tile_attribution: String,
 }
@@ -81,12 +89,57 @@ impl Default for Options {
             y_range: 5.0,
             anim_cycle: 10,
             ref_cycle: 100,
+            tile_preset: Preset::default(),
+            disk_cache: true,
+            cache_directory: String::new(),
+            cache_size_mb: 500,
+            cache_fallback_days: 7,
+            show_map_notice: true,
+            map_notice_seen: false,
             tile_url: String::new(),
             tile_attribution: String::new(),
         }
     }
 }
 impl Options {
+    pub fn map_url(&self) -> &str {
+        if self.tile_preset == Preset::Custom {
+            &self.tile_url
+        } else {
+            self.tile_preset.url()
+        }
+    }
+    pub fn map_attribution(&self) -> &str {
+        if self.tile_preset == Preset::Custom {
+            &self.tile_attribution
+        } else {
+            self.tile_preset.attribution()
+        }
+    }
+    pub fn cache_path(&self, settings_path: &Result<PathBuf, String>) -> Result<PathBuf, String> {
+        if !self.cache_directory.is_empty() && Path::new(&self.cache_directory).is_absolute() {
+            return Ok(PathBuf::from(&self.cache_directory));
+        }
+        let path = settings_path.as_ref().map_err(Clone::clone)?;
+        if self.cache_directory.is_empty() {
+            let mut name = path
+                .file_stem()
+                .ok_or("settings filename has no stem")?
+                .to_os_string();
+            name.push("-map-cache");
+            Ok(path.with_file_name(name))
+        } else {
+            let directory = PathBuf::from(&self.cache_directory);
+            if directory.is_absolute() {
+                Ok(directory)
+            } else {
+                Ok(path
+                    .parent()
+                    .ok_or("settings filename has no directory")?
+                    .join(directory))
+            }
+        }
+    }
     pub fn validate(&self) -> Result<(), String> {
         if self.origin >= ORIGINS.len()
             || self.style > 2
@@ -109,7 +162,11 @@ impl Options {
         {
             return Err("origin requires latitude ±90°, longitude ±180°, and finite height".into());
         }
-        if !self.tile_url.is_empty()
+        if self.tile_preset == Preset::OpenStreetMap && !self.disk_cache {
+            return Err(crate::map_presets::CACHE_REASON.into());
+        }
+        if self.tile_preset == Preset::Custom
+            && !self.tile_url.is_empty()
             && (!(self.tile_url.starts_with("https://") || self.tile_url.starts_with("http://"))
                 || !["{z}", "{x}", "{y}"]
                     .iter()
@@ -209,6 +266,14 @@ pub(crate) fn load(path: &Path) -> Result<Settings, String> {
                 .ok_or("invalid quality selection")?;
             settings.qualities = QualityFilter(std::array::from_fn(|i| q == 0 || i as u64 == q));
         }
+        if value
+            .get("options")
+            .and_then(|o| o.get("tile_preset"))
+            .is_none()
+            && !settings.options.tile_url.is_empty()
+        {
+            settings.options.tile_preset = Preset::Custom;
+        }
         settings.options.validate()?;
         let mut paths = std::collections::BTreeSet::new();
         if settings.manual_rates.iter().any(|r| {
@@ -235,6 +300,29 @@ pub(crate) fn save(path: &Path, settings: &Settings) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cache_defaults_path_and_legacy_provider_migration() {
+        let options = Options::default();
+        assert!(options.disk_cache && options.show_map_notice);
+        assert!(!options.map_notice_seen);
+        assert_eq!(options.cache_size_mb, 500);
+        assert_eq!(options.cache_fallback_days, 7);
+        let settings = PathBuf::from("settings/viewer.json");
+        assert_eq!(
+            options.cache_path(&Ok(settings.clone())).unwrap(),
+            Path::new("settings/viewer-map-cache")
+        );
+        let mut options = options;
+        options.cache_directory = "tiles".into();
+        assert_eq!(
+            options.cache_path(&Ok(settings)).unwrap(),
+            Path::new("settings/tiles")
+        );
+        options.disk_cache = false;
+        assert!(options.validate().unwrap_err().contains("OpenStreetMap"));
+        options.tile_preset = Preset::Custom;
+        assert!(options.validate().is_ok());
+    }
     #[test]
     fn quality_mask_is_indexed_independent_and_all_includes_unknowns() {
         let mut q = QualityFilter::default();
@@ -343,6 +431,12 @@ mod tests {
         };
         save(&path, &s).unwrap();
         assert_eq!(load(&path).unwrap(), s);
+        std::fs::write(
+            &path,
+            r#"{"options":{"tile_preset":"OpenStreetMap","disk_cache":false}}"#,
+        )
+        .unwrap();
+        assert!(load(&path).unwrap_err().contains("OpenStreetMap requires"));
         for format in 0..GRID_FORMATS.len() {
             let mut settings = s.clone();
             settings.options.show_g_label = format;
@@ -359,6 +453,7 @@ mod tests {
         assert_eq!(old_options.grid_label_size, 9.0);
         assert_eq!(old_options.statistics_size, 12.0);
         assert_eq!(old_options.style, 2);
+        assert_eq!(old_options.tile_preset, Preset::Custom);
         assert_eq!(old_options.tile_url, "http://localhost/{z}/{x}/{y}");
         std::fs::write(&path, r#"{"quality":6}"#).unwrap();
         let migrated = load(&path).unwrap();

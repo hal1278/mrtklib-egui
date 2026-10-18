@@ -1830,6 +1830,8 @@ fn time_cursor_line_drags_from_any_panel_without_a_handle() {
 #[test]
 fn map_requires_url_absolute_data_and_valid_origin() {
     let mut h = harness(0);
+    h.state_mut().controller.settings.options.tile_preset = crate::map_presets::Preset::Custom;
+    h.run();
     assert!(h.get_by_label("Map").accesskit_node().is_disabled());
     assert!(h.state().map_disabled_reason().unwrap().contains("Options"));
     h.state_mut().controller.settings.options.tile_url = "http://localhost/{z}/{x}/{y}".into();
@@ -1857,6 +1859,10 @@ fn map_requires_url_absolute_data_and_valid_origin() {
 fn map_draws_attribution_only_when_enabled_and_retains_preference() {
     let server = crate::map::tests::Server::new();
     let mut c = Controller::fixture(crate::reader::synthetic());
+    c.settings.options.tile_preset = crate::map_presets::Preset::Custom;
+    c.settings.options.disk_cache = false;
+    c.settings.options.map_notice_seen = true;
+    c.settings.options.show_map_notice = false;
     c.settings.options.tile_url = server.url.clone();
     c.settings.options.tile_attribution = "Local test attribution".into();
     let mut h = harness_with_controller(c);
@@ -1885,6 +1891,10 @@ fn map_draws_attribution_only_when_enabled_and_retains_preference() {
 fn snapshot_map_localhost() {
     let server = crate::map::tests::Server::new();
     let mut c = Controller::fixture(crate::reader::synthetic());
+    c.settings.options.tile_preset = crate::map_presets::Preset::Custom;
+    c.settings.options.disk_cache = false;
+    c.settings.options.map_notice_seen = true;
+    c.settings.options.show_map_notice = false;
     c.settings.options.tile_url = server.url.clone();
     c.settings.options.tile_attribution = "Local test attribution".into();
     c.settings.map = true;
@@ -1929,6 +1939,7 @@ fn tile_url_is_visible_in_options() {
     h.get_by_label("Options...").click();
     h.run();
     let url = "http://localhost/{z}/{x}/{y}";
+    h.state_mut().options.as_mut().unwrap().tile_preset = crate::map_presets::Preset::Custom;
     h.state_mut().options.as_mut().unwrap().tile_url = url.into();
     h.run();
     assert!(rendered_text(&h).iter().any(|(_, text)| text == url));
@@ -2121,7 +2132,11 @@ fn options_layout(h: &Harness<'_, PlotApp>) -> egui::Vec2 {
         .collect();
     assert_eq!(
         controls.len(),
-        20,
+        if h.state().options.as_ref().unwrap().tile_preset == crate::map_presets::Preset::Custom {
+            28
+        } else {
+            26
+        },
         "all Options controls must be inside the dialog"
     );
     let mut widgets = controls.clone();
@@ -2227,8 +2242,8 @@ fn options_layout(h: &Harness<'_, PlotApp>) -> egui::Vec2 {
         .filter(|(role, _)| *role == Role::TextInput)
         .map(|(_, r)| *r)
         .collect();
-    assert_eq!(fields.len(), 2);
-    for field in &fields {
+    assert_eq!(fields.len(), 3);
+    for field in &fields[..2] {
         assert!((field.left() - block.left()).abs() <= tolerance);
         assert!((field.right() - block.right()).abs() <= tolerance);
     }
@@ -2245,6 +2260,22 @@ fn options_layout(h: &Harness<'_, PlotApp>) -> egui::Vec2 {
         ]
         .map(|r| (Role::Label, r)),
     );
+    let body = h.state().options_body;
+    let footer = [
+        nodes.get_by_label("OK").rect(),
+        nodes.get_by_label("Cancel").rect(),
+    ];
+    let widgets: Vec<_> = widgets
+        .into_iter()
+        .filter_map(|(role, rect)| {
+            let rect = if footer.contains(&rect) {
+                rect
+            } else {
+                rect.intersect(body)
+            };
+            rect.is_positive().then_some((role, rect))
+        })
+        .collect();
     for (i, (role, rect)) in widgets.iter().enumerate() {
         assert!(
             dialog.expand(tolerance).contains_rect(*rect),
@@ -2258,17 +2289,30 @@ fn options_layout(h: &Harness<'_, PlotApp>) -> egui::Vec2 {
             );
         }
     }
-    // Actual rendered text (including disabled LLH values) also stays inside the
-    // modal's clip, rather than relying only on accessibility widget rectangles.
-    for text in rendered_text_shapes(h) {
-        if !text.galley.text().is_empty() && dialog.contains(text.pos) {
-            assert!(
-                dialog
-                    .expand(tolerance)
-                    .contains_rect(text.visual_bounding_rect()),
-                "text {:?} clipped by dialog",
-                text.galley.text()
-            );
+    // Only inspect shapes with the modal body's actual clip. Main-window text
+    // can lie behind a tall modal and must not be attributed to that modal.
+    fn check_text(shape: &egui::Shape, clip: egui::Rect, tolerance: f32) {
+        match shape {
+            egui::Shape::Text(text) if !text.galley.text().is_empty() => {
+                let bounds = text.visual_bounding_rect();
+                assert!(
+                    bounds.left() >= clip.left() - tolerance
+                        && bounds.right() <= clip.right() + tolerance,
+                    "text {:?} clipped horizontally by the modal body",
+                    text.galley.text()
+                );
+            }
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    check_text(shape, clip, tolerance);
+                }
+            }
+            _ => {}
+        }
+    }
+    for shape in &h.output().shapes {
+        if body.expand(tolerance).contains_rect(shape.clip_rect) {
+            check_text(&shape.shape, shape.clip_rect, tolerance);
         }
     }
     egui::vec2(label_width, field_width.unwrap())
@@ -2285,6 +2329,8 @@ fn options_at_text_scale(scale: f32) -> Harness<'static, PlotApp> {
     h.get_by_label("Options").click();
     h.run();
     h.get_by_label("Options...").click();
+    h.run();
+    h.state_mut().options.as_mut().unwrap().tile_preset = crate::map_presets::Preset::Custom;
     h.run();
     h
 }
@@ -2322,6 +2368,7 @@ fn options_uniform_cells_fit_in_opening_update() {
         // Open directly and inspect the update returned by step; drawing-pass
         // assertions are separate because egui can perform multiple passes.
         let mut draft = h.state().controller.settings.options.clone();
+        draft.tile_preset = crate::map_presets::Preset::Custom;
         draft.origin = 5;
         draft.llh = [35.123456789, 139.123456789, 1234.5678];
         h.state_mut().options = Some(draft);
@@ -2492,6 +2539,22 @@ fn snapshot_grid_circles_labels() {
 mod layout_contract {
     use super::*;
     include!("../../mrtklib-egui-common/src/layout_test_support.rs");
+    fn assert_plot_layout(h: &Harness<'_, PlotApp>, bounds: egui::Rect) {
+        if h.state().options.is_none() {
+            assert_widget_layout(h, bounds);
+            return;
+        }
+        let area = egui::Id::new("plot options").accesskit_id();
+        let body = h.state().options_body;
+        let buttons = ["OK", "Cancel"].map(|label| h.get_by_label(label).rect());
+        assert_widget_layout_with_clip(h, bounds, |rect, id| {
+            if id == area && !buttons.contains(&rect) {
+                rect.intersect(body)
+            } else {
+                rect
+            }
+        });
+    }
 
     #[test]
     fn every_icon_glyph_stays_inside_its_button_on_each_drawing_pass() {
@@ -2543,14 +2606,27 @@ mod layout_contract {
                             _ => {}
                         }
                         h.step();
-                        assert_widget_layout(&h, h.ctx.content_rect());
+                        assert_plot_layout(&h, h.ctx.content_rect());
                         assert_panels(&h);
                         h.run();
-                        assert_widget_layout(&h, h.ctx.content_rect());
+                        assert_plot_layout(&h, h.ctx.content_rect());
                         assert_panels(&h);
                     }
                 }
             }
+        }
+    }
+    #[test]
+    fn first_use_notice_layout_at_default_and_large_text() {
+        for scale in [1.0, 1.6] {
+            let controller = Controller::fixture(crate::reader::synthetic());
+            let mut h = raw_harness(controller, scale, 1.0);
+            h.state_mut().map_notice = Some(Options::default());
+            h.step();
+            assert_widget_layout(&h, h.ctx.content_rect());
+            h.run();
+            assert_widget_layout(&h, h.ctx.content_rect());
+            assert!(h.state().tiles.status().is_empty());
         }
     }
     #[test]
@@ -2571,10 +2647,10 @@ mod layout_contract {
                     }
                 });
                 h.step();
-                assert_widget_layout(&h, h.ctx.content_rect());
+                assert_plot_layout(&h, h.ctx.content_rect());
                 assert_panels(&h);
                 h.run();
-                assert_widget_layout(&h, h.ctx.content_rect());
+                assert_plot_layout(&h, h.ctx.content_rect());
                 assert_panels(&h);
             }
         }
@@ -2686,4 +2762,84 @@ mod layout_contract {
             }
         }
     }
+}
+
+#[test]
+fn osm_enables_cache_in_map_draft_without_disabling_ok_and_cancel_reverts() {
+    let mut h = options_at_text_scale(1.0);
+    let before = h.state().controller.settings.options.clone();
+    h.state_mut().options.as_mut().unwrap().disk_cache = false;
+    h.run();
+    assert!(h.query_by_label("Tile URL ({z}/{x}/{y})").is_some());
+    h.state_mut().options.as_mut().unwrap().tile_preset = crate::map_presets::Preset::OpenStreetMap;
+    h.run();
+    assert!(h.state().options.as_ref().unwrap().disk_cache);
+    assert!(h.get_by_label("Disk cache").accesskit_node().is_disabled());
+    assert!(!h.get_by_label("OK").accesskit_node().is_disabled());
+    assert!(
+        h.query_by_label("Disk cache was turned on because OpenStreetMap requires it.")
+            .is_some()
+    );
+    assert!(h.query_by_label("Tile URL ({z}/{x}/{y})").is_none());
+    h.get_by_label("Cancel").click();
+    h.run();
+    assert_eq!(h.state().controller.settings.options, before);
+}
+
+#[test]
+fn map_first_use_notice_shares_widgets_and_checkbox_and_cancel_keeps_map_off() {
+    let server = crate::map::tests::Server::new();
+    let mut h = harness(0);
+    h.get_by_label("Map").click();
+    h.run();
+    assert!(h.state().map_notice.is_some());
+    assert!(!h.state().controller.settings.map);
+    assert_eq!(
+        h.state().map_notice.as_ref().unwrap().tile_preset,
+        crate::map_presets::Preset::OpenStreetMap
+    );
+    assert!(h.get_by_label("Disk cache").accesskit_node().is_disabled());
+    h.get_by_label("Cancel").click();
+    h.run();
+    assert!(!h.state().controller.settings.map);
+    assert!(!h.state().controller.settings.options.map_notice_seen);
+    assert_eq!(server.requests.load(std::sync::atomic::Ordering::SeqCst), 0);
+    h.get_by_label("Map").click();
+    h.run();
+    {
+        let draft = h.state_mut().map_notice.as_mut().unwrap();
+        draft.tile_preset = crate::map_presets::Preset::Custom;
+        draft.tile_url = server.url.clone();
+        draft.disk_cache = false;
+    }
+    h.run();
+    assert!(h.query_by_label("Tile URL ({z}/{x}/{y})").is_some());
+    h.get_by_label("Show this notice when turning Map on")
+        .click();
+    h.get_by_label("OK").click();
+    h.run();
+    assert!(h.state().controller.settings.map);
+    assert!(h.state().controller.settings.options.map_notice_seen);
+    assert!(!h.state().controller.settings.options.show_map_notice);
+    h.get_by_label("Map").click();
+    h.run();
+    h.get_by_label("Map").click();
+    h.run();
+    assert!(h.state().map_notice.is_none());
+    assert!(h.state().controller.settings.map);
+    h.get_by_label("Map").click();
+    h.run();
+    let draft = h.state().controller.settings.options.clone();
+    h.state_mut().options = Some(draft);
+    h.run();
+    h.get_by_label("Show this notice when turning Map on")
+        .click();
+    h.get_by_label("OK").click();
+    h.run();
+    assert!(h.state().controller.settings.options.show_map_notice);
+    h.get_by_label("Map").click();
+    h.run();
+    assert!(h.state().map_notice.is_some());
+    let ctx = h.ctx.clone();
+    crate::map::tests::wait(&mut h.state_mut().tiles, &ctx);
 }

@@ -1,4 +1,8 @@
-//! Web Mercator display geometry and bounded, asynchronous PNG tile loading.
+//! Web Mercator geometry and bounded, asynchronous tile loading.
+#[path = "map_cache.rs"]
+mod disk;
+#[path = "map_policy.rs"]
+mod policy;
 use crate::navigation::{Bounds, Range};
 use eframe::egui::{self, Color32, Shape, TextureHandle, TextureId};
 use egui_plot::{PlotBounds, PlotGeometry, PlotItem, PlotItemBase, PlotPoint, PlotTransform};
@@ -10,7 +14,7 @@ use std::{
 };
 
 const MAX_LAT: f64 = 85.0511287798066;
-const MAX_ZOOM: u8 = 18;
+const MAX_ZOOM: u8 = 19;
 const CACHE_SIZE: usize = 256;
 const CONCURRENT: usize = 2;
 // All tiles use the same subdivision so every shared edge has matching vertices.
@@ -186,29 +190,89 @@ fn visible_tiles(origin: [f64; 3], bounds: Bounds, z: u8) -> Result<Vec<Tile>, S
 }
 
 /// Keep the complete visible working set resident, including on large displays.
-fn working_tiles(origin: [f64; 3], bounds: Bounds, pixels: f64) -> Result<Vec<Tile>, String> {
-    let mut z = zoom(ecef_to_llh(origin)[0], bounds.x.span() / pixels.max(1.0));
+fn working_tiles_at(
+    origin: [f64; 3],
+    bounds: Bounds,
+    pixels: f64,
+    zooms: (u8, u8),
+) -> Result<Vec<Tile>, String> {
+    let mut z =
+        zoom(ecef_to_llh(origin)[0], bounds.x.span() / pixels.max(1.0)).clamp(zooms.0, zooms.1);
     loop {
         let tiles = visible_tiles(origin, bounds, z)?;
         if tiles.len() <= CACHE_SIZE {
             return Ok(tiles);
         }
         // Zoom zero has only one distinct tile, so this always terminates.
+        if z == zooms.0 {
+            return Err(
+                "Map visible set exceeds texture capacity at the provider minimum zoom; zoom in"
+                    .into(),
+            );
+        }
         z -= 1;
     }
 }
 
+#[cfg(test)]
+fn working_tiles(origin: [f64; 3], bounds: Bounds, pixels: f64) -> Result<Vec<Tile>, String> {
+    working_tiles_at(origin, bounds, pixels, (0, 18))
+}
+
+struct TileImage {
+    image: egui::ColorImage,
+    stored: Option<Arc<disk::Stored>>,
+}
 struct Arrival {
     generation: u64,
     tile: Tile,
-    result: Result<egui::ColorImage, String>,
+    result: Result<Option<TileImage>, String>,
+    complete: bool,
 }
-/// Only completed textures are evicted. Failure IDs last until an explicit reset,
-/// so moving the viewport or evicting a texture never retries a failed request.
+#[derive(Default)]
+struct Counts {
+    ok: u64,
+    unchanged: u64,
+    missing: u64,
+    errors: u64,
+}
+#[derive(Default)]
+struct Traffic {
+    generation: u64,
+    visible: Option<HashSet<Tile>>,
+    providers: std::collections::BTreeMap<String, (std::time::Instant, Counts)>,
+}
+/// The gate is independent of HTTP policy and disk state. Waiting work checks the
+/// current visible set immediately before every request, including after a reset.
+impl Traffic {
+    fn allowed(&self, generation: u64, tile: Tile) -> bool {
+        generation == self.generation && self.visible.as_ref().is_none_or(|v| v.contains(&tile))
+    }
+}
+type SharedDisk = Arc<std::sync::Mutex<disk::Disk>>;
+struct Maintenance {
+    path: Result<std::path::PathBuf, String>,
+    result: Result<Option<u64>, String>,
+    clear: bool,
+    touch: bool,
+}
 pub(crate) struct TileLayer {
     url: String,
+    zooms: (u8, u8),
+    days: u32,
+    disk_path: Result<Option<(std::path::PathBuf, u64)>, String>,
+    disk: Option<SharedDisk>,
+    disk_error_reported: bool,
+    size: Option<u64>,
+    maintenance_tx: mpsc::Sender<Maintenance>,
+    maintenance_rx: mpsc::Receiver<Maintenance>,
+    maintenance_pending: bool,
+    touched: Option<std::time::Instant>,
+    touch_pending: bool,
+    traffic: Arc<std::sync::Mutex<Traffic>>,
     generation: u64,
     cache: VecDeque<(Tile, TextureHandle)>,
+    policies: std::collections::HashMap<Tile, Arc<disk::Stored>>,
     visible: Option<HashSet<Tile>>,
     failed: HashSet<Tile>,
     pending: HashSet<(u64, Tile)>,
@@ -219,10 +283,24 @@ pub(crate) struct TileLayer {
 impl Default for TileLayer {
     fn default() -> Self {
         let (sender, receiver) = mpsc::channel();
+        let (maintenance_tx, maintenance_rx) = mpsc::channel();
         Self {
             url: String::new(),
+            zooms: (0, 18),
+            days: 7,
+            disk_path: Ok(None),
+            disk: None,
+            disk_error_reported: false,
+            size: None,
+            maintenance_tx,
+            maintenance_rx,
+            maintenance_pending: false,
+            touched: None,
+            touch_pending: false,
+            traffic: Arc::new(std::sync::Mutex::new(Traffic::default())),
             generation: 0,
             cache: VecDeque::new(),
+            policies: Default::default(),
             visible: None,
             failed: HashSet::new(),
             pending: HashSet::new(),
@@ -236,15 +314,106 @@ impl TileLayer {
     pub fn reset(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.cache.clear();
+        self.policies.clear();
         self.visible = None;
         self.failed.clear();
-        // Keep old requests owned and counted against the concurrency limit.
-        // Their results are discarded when they arrive.
+        self.touched = None;
+        let mut traffic = self.traffic.lock().unwrap();
+        traffic.generation = self.generation;
+        traffic.visible = Some(HashSet::new());
+        // Old workers remain owned and count against the concurrency cap.
     }
+    pub fn pause(&mut self) {
+        self.visible = Some(HashSet::new());
+        self.traffic.lock().unwrap().visible = Some(HashSet::new());
+    }
+    #[cfg(test)]
     pub fn configure(&mut self, url: &str) {
         if self.url != url {
             self.url = url.to_owned();
             self.reset();
+        }
+        self.traffic.lock().unwrap().visible = None;
+    }
+    pub fn configure_options(
+        &mut self,
+        options: &crate::settings::Options,
+        path: Result<std::path::PathBuf, String>,
+    ) {
+        let disk_path = if options.disk_cache {
+            path.map(|p| Some((p, u64::from(options.cache_size_mb) * 1_000_000)))
+        } else {
+            Ok(None)
+        };
+        if self.url != options.map_url()
+            || self.zooms != options.tile_preset.zooms()
+            || self.days != options.cache_fallback_days
+            || self.disk_path != disk_path
+        {
+            if self.disk_path != disk_path {
+                self.disk = disk_path
+                    .as_ref()
+                    .ok()
+                    .and_then(|p| p.as_ref())
+                    .map(|(p, cap)| {
+                        Arc::new(std::sync::Mutex::new(disk::Disk::new(p.clone(), *cap)))
+                    });
+                self.disk_error_reported = false;
+                self.size = None;
+            }
+            self.disk_path = disk_path;
+            self.url = options.map_url().to_owned();
+            self.zooms = options.tile_preset.zooms();
+            self.days = options.cache_fallback_days;
+            self.reset();
+        }
+    }
+    pub fn disk_size_at(&self, path: &Result<std::path::PathBuf, String>) -> Option<u64> {
+        if matches!((path, &self.disk_path), (Ok(path), Ok(Some((current, _)))) if path == current)
+        {
+            self.size
+        } else {
+            None
+        }
+    }
+    #[cfg(test)]
+    fn disk_size(&self) -> Option<u64> {
+        self.size
+    }
+    pub fn clear_disk(&mut self, path: Result<std::path::PathBuf, String>, ctx: &egui::Context) {
+        if self.maintenance_pending {
+            return;
+        }
+        self.reset();
+        let disk = match (&path, &self.disk_path) {
+            (Ok(path), Ok(Some((current, _)))) if path == current => self.disk.clone(),
+            _ => None,
+        };
+        let sender = self.maintenance_tx.clone();
+        let notify = ctx.clone();
+        let path_copy = path.clone();
+        match std::thread::Builder::new()
+            .name("plot-map-cache-clear".into())
+            .spawn(move || {
+                let result = path_copy.as_ref().map_err(Clone::clone).and_then(|p| {
+                    let disk = disk.unwrap_or_else(|| {
+                        Arc::new(std::sync::Mutex::new(disk::Disk::new(p.clone(), u64::MAX)))
+                    });
+                    let mut disk = disk.lock().unwrap();
+                    disk.clear()
+                        .map(|()| disk.size)
+                        .map_err(|e| format!("Map cache: cannot clear cache: {}", e.kind()))
+                });
+                let _ = sender.send(Maintenance {
+                    path: path_copy,
+                    result,
+                    clear: true,
+                    touch: false,
+                });
+                notify.request_repaint();
+            }) {
+            Ok(_) => self.maintenance_pending = true,
+            Err(e) => self.error(format!("Map cache: cannot start worker: {e}")),
         }
     }
     fn error(&mut self, error: String) {
@@ -252,40 +421,80 @@ impl TileLayer {
             self.errors.push(error);
         }
     }
+    pub fn status(&self) -> Vec<String> {
+        self.traffic
+            .lock()
+            .unwrap()
+            .providers
+            .iter()
+            .map(|(provider, (_, c))| {
+                format!(
+                    "Map {provider}: 200={} 304={} 404={} errors={}",
+                    c.ok, c.unchanged, c.missing, c.errors
+                )
+            })
+            .collect()
+    }
     pub fn poll(&mut self, ctx: &egui::Context) {
+        while let Ok(done) = self.maintenance_rx.try_recv() {
+            if done.clear {
+                self.maintenance_pending = false;
+            }
+            if done.touch {
+                self.touch_pending = false;
+            }
+            match done.result {
+                Ok(size) => {
+                    if matches!((&done.path, &self.disk_path), (Ok(path), Ok(Some((current, _)))) if path == current)
+                    {
+                        self.size = size;
+                    }
+                }
+                Err(error) => self.error(error),
+            }
+        }
+        // Disk workers publish only channel messages; the UI never takes their I/O lock.
         while let Ok(arrival) = self.receiver.try_recv() {
-            self.pending.remove(&(arrival.generation, arrival.tile));
+            if arrival.complete {
+                self.pending.remove(&(arrival.generation, arrival.tile));
+            }
             if arrival.generation != self.generation {
                 continue;
             }
             match arrival.result {
-                Ok(image) => {
-                    // A pan or zoom may have made this in-flight tile obsolete.
+                Ok(Some(image)) => {
                     if self
                         .visible
                         .as_ref()
-                        .is_some_and(|tiles| !tiles.contains(&arrival.tile))
+                        .is_some_and(|v| !v.contains(&arrival.tile))
                     {
                         continue;
                     }
-                    let texture = ctx.load_texture("map tile", image, egui::TextureOptions::LINEAR);
+                    let texture =
+                        ctx.load_texture("map tile", image.image, egui::TextureOptions::LINEAR);
+                    self.cache.retain(|(tile, _)| *tile != arrival.tile);
                     self.cache.push_back((arrival.tile, texture));
+                    if let Some(stored) = image.stored {
+                        self.policies.insert(arrival.tile, stored);
+                    }
                     if self.cache.len() > CACHE_SIZE {
                         let evict = self
                             .cache
                             .iter()
                             .position(|(tile, _)| {
-                                self.visible
-                                    .as_ref()
-                                    .is_none_or(|tiles| !tiles.contains(tile))
+                                self.visible.as_ref().is_none_or(|v| !v.contains(tile))
                             })
-                            .expect("visible working set fits the tile cache");
-                        self.cache.remove(evict);
+                            .expect("visible set fits texture cache");
+                        let (tile, _) = self.cache.remove(evict).unwrap();
+                        self.policies.remove(&tile);
                     }
                 }
+                Ok(None) => {}
                 Err(error) => {
                     self.failed.insert(arrival.tile);
-                    self.error(format!("Map tiles: {error}"));
+                    if error != "no tile" {
+                        self.error(format!("Map tiles: {error}"));
+                    }
                 }
             }
         }
@@ -293,29 +502,63 @@ impl TileLayer {
     fn request(&mut self, tile: Tile, ctx: &egui::Context) {
         if self.url.is_empty()
             || self.pending.len() >= CONCURRENT
-            || self.cache.iter().any(|(t, _)| *t == tile)
+            || self.maintenance_pending
             || self.failed.contains(&tile)
             || self.pending.contains(&(self.generation, tile))
         {
             return;
         }
-        let url = self
-            .url
-            .replace("{z}", &tile.z.to_string())
-            .replace("{x}", &tile.x.to_string())
-            .replace("{y}", &tile.y.to_string());
+        let url = tile_url(&self.url, tile);
+        let now = std::time::SystemTime::now();
+        if let Some(stored) = self.policies.get(&tile) {
+            let metadata = &stored.metadata;
+            let Ok(request) = policy::request(&url) else {
+                return;
+            };
+            if metadata.fresh(&request, now) || !metadata.may_validate(&request, now, self.days) {
+                return;
+            }
+        } else if self.cache.iter().any(|(t, _)| *t == tile) {
+            return;
+        }
+        if let Err(error) = &self.disk_path
+            && !self.disk_error_reported
+        {
+            self.disk_error_reported = true;
+            self.error(format!("Map cache: {error}; running without disk cache"));
+        }
+        let job = Job {
+            memory: self.policies.get(&tile).cloned(),
+            template: self.url.clone(),
+            url,
+            tile,
+            generation: self.generation,
+            days: self.days,
+            disk: self.disk.clone(),
+            traffic: self.traffic.clone(),
+            sender: self.sender.clone(),
+            notify: ctx.clone(),
+            maintenance: self.maintenance_tx.clone(),
+            path: self
+                .disk_path
+                .as_ref()
+                .ok()
+                .and_then(|p| p.as_ref())
+                .map(|(p, _)| p.clone()),
+        };
         let sender = self.sender.clone();
         let generation = self.generation;
         let notify = ctx.clone();
         match std::thread::Builder::new()
             .name("plot-map-tile".into())
             .spawn(move || {
-                let result = std::panic::catch_unwind(|| fetch(&url))
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run()))
                     .unwrap_or_else(|_| Err("tile worker panicked".into()));
                 let _ = sender.send(Arrival {
                     generation,
                     tile,
                     result,
+                    complete: true,
                 });
                 notify.request_repaint();
             }) {
@@ -323,10 +566,48 @@ impl TileLayer {
                 self.pending.insert((generation, tile));
             }
             Err(e) => {
-                ctx.request_repaint();
                 self.failed.insert(tile);
                 self.error(format!("Map tiles: cannot start worker: {e}"));
             }
+        }
+    }
+    fn touch_disk(&mut self, tiles: &[Tile], ctx: &egui::Context) {
+        if self.touch_pending
+            || self
+                .touched
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(30))
+        {
+            return;
+        }
+        let Some(disk) = self.disk.clone() else {
+            return;
+        };
+        let template = self.url.clone();
+        let path = self
+            .disk_path
+            .as_ref()
+            .ok()
+            .and_then(|p| p.as_ref())
+            .map(|(p, _)| p.clone());
+        let tiles = tiles.to_vec();
+        let sender = self.maintenance_tx.clone();
+        let ctx = ctx.clone();
+        let traffic = self.traffic.clone();
+        let generation = self.generation;
+        match std::thread::Builder::new().name("plot-map-cache-touch".into()).spawn(move || {
+            let active = traffic.lock().unwrap().generation == generation;
+            let mut disk = disk.lock().unwrap();
+            let result = if disk.disabled || !active { Ok(disk.size) } else {
+                disk.touch(&template, &tiles, std::time::SystemTime::now()).map(|()| disk.size).map_err(|e| {
+                    disk.disabled = true;
+                    format!("Map cache: cannot read or write cache: {}; running without disk cache", e.kind())
+                })
+            };
+            let _ = sender.send(Maintenance { path: path.ok_or_else(|| "no cache path".into()), result, clear: false, touch: true });
+            ctx.request_repaint();
+        }) {
+            Ok(_) => { self.touched = Some(std::time::Instant::now()); self.touch_pending = true; }
+            Err(error) => self.error(format!("Map cache: cannot start worker: {error}")),
         }
     }
     pub fn images(
@@ -336,62 +617,292 @@ impl TileLayer {
         bounds: Bounds,
         pixels: f64,
     ) -> Vec<TileMesh> {
-        let tiles = match working_tiles(origin, bounds, pixels) {
+        let tiles = match working_tiles_at(origin, bounds, pixels, self.zooms) {
             Ok(tiles) => tiles,
             Err(error) => {
-                if !self.errors.contains(&error) {
-                    ctx.request_repaint();
-                }
                 self.error(error);
-                self.visible = Some(HashSet::new());
+                self.pause();
                 return vec![];
             }
         };
         self.visible = Some(tiles.iter().copied().collect());
+        self.traffic.lock().unwrap().visible = self.visible.clone();
+        self.touch_disk(&tiles, ctx);
         let mut images = Vec::new();
+        let now = std::time::SystemTime::now();
         for tile in tiles {
             if let Some(index) = self.cache.iter().position(|(t, _)| *t == tile) {
                 let entry = self.cache.remove(index).unwrap();
-                images.push(TileMesh::new(tile, origin, entry.1.id()));
+                let usable = self.policies.get(&tile).is_none_or(|stored| {
+                    let metadata = &stored.metadata;
+                    let Ok(request) = policy::request(&tile_url(&self.url, tile)) else {
+                        return false;
+                    };
+                    ctx.request_repaint_after(metadata.wake_after(&request, now, self.days));
+                    metadata.usable(&request, now, self.days)
+                });
+                if usable {
+                    images.push(TileMesh::new(tile, origin, entry.1.id()));
+                }
                 self.cache.push_back(entry);
-            } else {
-                self.request(tile, ctx);
             }
+            self.request(tile, ctx);
         }
         images
     }
 }
-fn fetch(url: &str) -> Result<egui::ColorImage, String> {
+fn tile_url(template: &str, tile: Tile) -> String {
+    template
+        .replace("{z}", &tile.z.to_string())
+        .replace("{x}", &tile.x.to_string())
+        .replace("{y}", &tile.y.to_string())
+}
+
+struct Job {
+    memory: Option<Arc<disk::Stored>>,
+    template: String,
+    url: String,
+    tile: Tile,
+    generation: u64,
+    days: u32,
+    disk: Option<SharedDisk>,
+    traffic: Arc<std::sync::Mutex<Traffic>>,
+    sender: mpsc::Sender<Arrival>,
+    notify: egui::Context,
+    maintenance: mpsc::Sender<Maintenance>,
+    path: Option<std::path::PathBuf>,
+}
+impl Job {
+    fn disk<T>(&self, operation: impl FnOnce(&mut disk::Disk) -> std::io::Result<T>) -> Option<T> {
+        let shared = self.disk.as_ref()?;
+        let mut disk = shared.lock().unwrap();
+        if disk.disabled {
+            return None;
+        }
+        match operation(&mut disk) {
+            Ok(value) => {
+                let _ = self.maintenance.send(Maintenance {
+                    path: self.path.clone().ok_or_else(|| "no cache path".into()),
+                    result: Ok(disk.size),
+                    clear: false,
+                    touch: false,
+                });
+                Some(value)
+            }
+            Err(error) => {
+                disk.disabled = true;
+                let _ = self.maintenance.send(Maintenance {
+                    path: self.path.clone().ok_or_else(|| "no cache path".into()),
+                    result: Err(format!(
+                        "Map cache: cannot read or write cache: {}; running without disk cache",
+                        error.kind()
+                    )),
+                    clear: false,
+                    touch: false,
+                });
+                None
+            }
+        }
+    }
+    fn image(&self, stored: &disk::Stored) -> Result<TileImage, String> {
+        Ok(TileImage {
+            image: decode(&stored.bytes)?,
+            stored: Some(Arc::new(disk::Stored {
+                bytes: stored.bytes.clone(),
+                metadata: stored.metadata.clone(),
+            })),
+        })
+    }
+    fn run(&self) -> Result<Option<TileImage>, String> {
+        let now = std::time::SystemTime::now();
+        let mut stored = self
+            .memory
+            .as_ref()
+            .map(|m| disk::Stored {
+                bytes: m.bytes.clone(),
+                metadata: m.metadata.clone(),
+            })
+            .or_else(|| {
+                self.disk(|d| d.read(&self.template, self.tile, now))
+                    .flatten()
+            });
+        let mut request = policy::request(&self.url)?;
+        if let Some(cached) = &stored {
+            if cached.metadata.fresh(&request, now)
+                || !cached.metadata.may_validate(&request, now, self.days)
+            {
+                return self.image(cached).map(Some);
+            }
+            if cached.metadata.usable(&request, now, self.days) {
+                let _ = self.sender.send(Arrival {
+                    generation: self.generation,
+                    tile: self.tile,
+                    result: self.image(cached).map(Some),
+                    complete: false,
+                });
+                self.notify.request_repaint();
+            }
+            if let http_cache_semantics::BeforeRequest::Stale {
+                request: conditional,
+                ..
+            } = cached.metadata.policy.before_request(&request, now)
+            {
+                request = http::Request::from_parts(conditional, ());
+            }
+        }
+        let provider = format!(
+            "{}://{}:{}",
+            request.uri().scheme_str().unwrap_or("http"),
+            request.uri().host().unwrap_or("invalid provider"),
+            request
+                .uri()
+                .port_u16()
+                .unwrap_or(if request.uri().scheme_str() == Some("https") {
+                    443
+                } else {
+                    80
+                })
+        );
+        // Serial request starts at three per second, with no burst allowance.
+        loop {
+            let delay = {
+                let mut traffic = self.traffic.lock().unwrap();
+                if !traffic.allowed(self.generation, self.tile) {
+                    return Ok(None);
+                }
+                let now = std::time::Instant::now();
+                let entry = traffic
+                    .providers
+                    .entry(provider.clone())
+                    .or_insert((now, Counts::default()));
+                if now >= entry.0 {
+                    entry.0 = now + Duration::from_millis(334);
+                    None
+                } else {
+                    Some(entry.0.duration_since(now))
+                }
+            };
+            if let Some(delay) = delay {
+                std::thread::sleep(delay);
+            } else {
+                break;
+            }
+        }
+        let response = fetch_response(&request);
+        let status = response.as_ref().map(|r| r.status().as_u16());
+        {
+            let mut traffic = self.traffic.lock().unwrap();
+            let counts = &mut traffic.providers.get_mut(&provider).unwrap().1;
+            match status {
+                Ok(200) => counts.ok += 1,
+                Ok(304) => counts.unchanged += 1,
+                Ok(404) => counts.missing += 1,
+                _ => counts.errors += 1,
+            }
+        }
+        let mut response = response?;
+        let now = std::time::SystemTime::now();
+        if response.status() == 404 {
+            // Suppress retries of a missing tile without adding an info error.
+            return Err("no tile".into());
+        }
+        if response.status() == 304 {
+            let Some(mut cached) = stored.take() else {
+                return Err("unexpected HTTP status 304".into());
+            };
+            let (parts, _) = response.into_parts();
+            match cached.metadata.policy.after_response(&request, &parts, now) {
+                http_cache_semantics::AfterResponse::NotModified(policy, parts) => {
+                    cached.metadata.policy = policy;
+                    cached.metadata.headers = parts
+                        .headers
+                        .iter()
+                        .filter_map(|(k, v)| v.to_str().ok().map(|v| (k.to_string(), v.to_owned())))
+                        .collect();
+                    cached.metadata.validated = now;
+                    cached.metadata.used = now;
+                    if self
+                        .traffic
+                        .lock()
+                        .unwrap()
+                        .allowed(self.generation, self.tile)
+                    {
+                        self.disk(|d| d.update(&self.template, self.tile, &cached));
+                    }
+                    return self.image(&cached).map(Some);
+                }
+                http_cache_semantics::AfterResponse::Modified(_, _) => {
+                    return Err("HTTP 304 did not match the stored tile validator".into());
+                }
+            }
+        }
+        if response.status() != 200 {
+            return Err(format!("HTTP status {}", response.status().as_u16()));
+        }
+        let metadata = policy::metadata(&request, &response, now, self.days);
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(4 * 1024 * 1024)
+            .read_to_vec()
+            .map_err(fetch_error)?;
+        let stored = disk::Stored { bytes, metadata };
+        let image = self.image(&stored)?;
+        if self
+            .traffic
+            .lock()
+            .unwrap()
+            .allowed(self.generation, self.tile)
+        {
+            self.disk(|d| d.write(&self.template, self.tile, &stored));
+        }
+        Ok(Some(image))
+    }
+}
+fn fetch_response(request: &http::Request<()>) -> Result<http::Response<ureq::Body>, String> {
+    let url = request.uri().to_string();
     let mut tls = ureq::tls::TlsConfig::builder()
         .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()));
-    // Configure native roots even for HTTP: a redirect may require TLS.
-    {
-        let roots = rustls_native_certs::load_native_certs();
-        if roots.certs.is_empty() && url.starts_with("https://") {
-            return Err(format!("no native TLS roots available: {:?}", roots.errors));
-        }
-        tls =
-            tls.root_certs(ureq::tls::RootCerts::from(roots.certs.into_iter().map(
-                |cert| ureq::tls::Certificate::from_der(cert.as_ref()).to_owned(),
-            )));
+    let roots = rustls_native_certs::load_native_certs();
+    if roots.certs.is_empty() && url.starts_with("https://") {
+        return Err("no native TLS roots available".into());
     }
+    tls =
+        tls.root_certs(ureq::tls::RootCerts::from(roots.certs.into_iter().map(
+            |cert| ureq::tls::Certificate::from_der(cert.as_ref()).to_owned(),
+        )));
     let agent = ureq::Agent::config_builder()
         .tls_config(tls.build())
         .timeout_global(Some(Duration::from_secs(10)))
         .user_agent(USER_AGENT)
+        .max_redirects(0)
+        .http_status_as_error(false)
         .build()
         .new_agent();
-    let bytes = agent
-        .get(url)
-        .call()
-        .map_err(fetch_error)?
+    let mut get = agent.get(&url);
+    for (name, value) in request.headers() {
+        get = get.header(name, value);
+    }
+    get.call().map_err(fetch_error)
+}
+#[cfg(test)]
+fn fetch(url: &str) -> Result<egui::ColorImage, String> {
+    let mut response = fetch_response(&policy::request(url)?)?;
+    if response.status() != 200 {
+        return Err(format!("HTTP status {}", response.status().as_u16()));
+    }
+    let bytes = response
         .body_mut()
         .with_config()
         .limit(4 * 1024 * 1024)
         .read_to_vec()
         .map_err(fetch_error)?;
-    let mut reader =
-        image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
+    decode(&bytes)
+}
+fn decode(bytes: &[u8]) -> Result<egui::ColorImage, String> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|_| "unknown tile image format")?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(1024);
     limits.max_image_height = Some(1024);
@@ -400,9 +911,9 @@ fn fetch(url: &str) -> Result<egui::ColorImage, String> {
     let rgba = reader
         .decode()
         .map_err(|e| match e {
-            image::ImageError::Limits(_) => "PNG exceeds image limits".to_owned(),
-            image::ImageError::Unsupported(_) => "unsupported PNG format".to_owned(),
-            _ => "invalid PNG data".to_owned(),
+            image::ImageError::Limits(_) => "tile image exceeds image limits".to_owned(),
+            image::ImageError::Unsupported(_) => "unsupported tile image format".to_owned(),
+            _ => "invalid tile image data".to_owned(),
         })?
         .to_rgba8();
     Ok(egui::ColorImage::from_rgba_unmultiplied(
@@ -410,6 +921,7 @@ fn fetch(url: &str) -> Result<egui::ColorImage, String> {
         rgba.as_raw(),
     ))
 }
+
 /// Keep diagnostics independent of tile coordinates and server credentials.
 fn fetch_error(error: ureq::Error) -> String {
     match error {
@@ -448,11 +960,15 @@ pub(crate) mod tests {
     pub(crate) struct Server {
         pub url: String,
         pub requests: Arc<AtomicUsize>,
+        pub log: Arc<std::sync::Mutex<Vec<(std::time::Instant, String)>>>,
         stop: mpsc::Sender<()>,
         thread: Option<std::thread::JoinHandle<()>>,
     }
     impl Server {
         pub fn new() -> Self {
+            Self::with_cache_headers("")
+        }
+        pub fn with_cache_headers(headers: &'static str) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             listener.set_nonblocking(true).unwrap();
             let url = format!(
@@ -461,6 +977,8 @@ pub(crate) mod tests {
             );
             let requests = Arc::new(AtomicUsize::new(0));
             let count = requests.clone();
+            let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let request_log = log.clone();
             let (stop, receive) = mpsc::channel();
             let thread = std::thread::spawn(move || {
                 let image = image::RgbaImage::from_pixel(2, 2, image::Rgba([1, 2, 3, 255]));
@@ -489,6 +1007,10 @@ pub(crate) mod tests {
                                     .contains(&format!("user-agent: {USER_AGENT}"))
                             );
                             count.fetch_add(1, Ordering::SeqCst);
+                            request_log
+                                .lock()
+                                .unwrap()
+                                .push((std::time::Instant::now(), request.clone()));
                             if request.contains("/redirect/") {
                                 // Invalid URI with a query credential that userinfo masking
                                 // cannot remove from ureq-proto's BadLocationHeader payload.
@@ -497,7 +1019,12 @@ pub(crate) mod tests {
                                     listener.local_addr().unwrap()).unwrap();
                                 continue;
                             }
-                            let (status, body) = if request.contains("/bad/") {
+                            let (status, body) = if request.contains("/missing/") {
+                                ("404 Not Found", &[][..])
+                            } else if request.to_lowercase().contains("if-none-match: \"tile\"") {
+                                assert!(request.to_lowercase().contains("if-modified-since:"));
+                                ("304 Not Modified", &[][..])
+                            } else if request.contains("/bad/") {
                                 ("503 Service Unavailable", &[][..])
                             } else if request.contains("/invalid/") {
                                 ("200 OK", &b"not a PNG"[..])
@@ -505,7 +1032,7 @@ pub(crate) mod tests {
                                 ("200 OK", png.get_ref().as_slice())
                             };
                             let header = format!(
-                                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
                                 body.len()
                             );
                             socket.write_all(header.as_bytes()).unwrap();
@@ -521,6 +1048,7 @@ pub(crate) mod tests {
             Self {
                 url,
                 requests,
+                log,
                 stop,
                 thread: Some(thread),
             }
@@ -690,7 +1218,7 @@ pub(crate) mod tests {
         assert_eq!(zoom(0.0, resolution), 0);
         assert_eq!(zoom(0.0, resolution / 1024.0), 10);
         assert_eq!(zoom(60.0, resolution / 1024.0), 9);
-        assert_eq!(zoom(0.0, 1e-5), 18);
+        assert_eq!(zoom(0.0, 1e-5), 19);
         assert_eq!(zoom(0.0, 1e9), 0);
         assert_eq!(xyz(0.0, 0.0, 3), [4.0, 4.0]);
         assert_eq!(xyz(90.0, -180.0, 3), [0.0, 0.0]);
@@ -799,6 +1327,7 @@ pub(crate) mod tests {
         assert!(layer.pending.is_empty());
         assert_eq!(server.requests.load(Ordering::SeqCst), 4);
         layer.reset();
+        layer.traffic.lock().unwrap().visible = None;
         layer.request(Tile { x: 1, ..tile }, &ctx);
         wait(&mut layer, &ctx);
         assert_eq!(server.requests.load(Ordering::SeqCst), 5);
@@ -825,7 +1354,11 @@ pub(crate) mod tests {
                 .send(Arrival {
                     generation: layer.generation,
                     tile: Tile { z: 10, x, y: 1 },
-                    result: Ok(egui::ColorImage::new([2, 2], vec![egui::Color32::WHITE; 4])),
+                    result: Ok(Some(TileImage {
+                        image: egui::ColorImage::new([2, 2], vec![egui::Color32::WHITE; 4]),
+                        stored: None,
+                    })),
+                    complete: true,
                 })
                 .unwrap();
             layer.poll(&ctx);
@@ -861,7 +1394,11 @@ pub(crate) mod tests {
                 .send(Arrival {
                     generation: layer.generation,
                     tile: Tile { z: 18, x, y: 1 },
-                    result: Ok(egui::ColorImage::new([2, 2], vec![egui::Color32::WHITE; 4])),
+                    result: Ok(Some(TileImage {
+                        image: egui::ColorImage::new([2, 2], vec![egui::Color32::WHITE; 4]),
+                        stored: None,
+                    })),
+                    complete: true,
                 })
                 .unwrap();
         }
@@ -906,7 +1443,11 @@ pub(crate) mod tests {
                 .send(Arrival {
                     generation: layer.generation,
                     tile: Tile { z: 18, x, y: 1 },
-                    result: Ok(egui::ColorImage::new([2, 2], vec![egui::Color32::WHITE; 4])),
+                    result: Ok(Some(TileImage {
+                        image: egui::ColorImage::new([2, 2], vec![egui::Color32::WHITE; 4]),
+                        stored: None,
+                    })),
+                    complete: true,
                 })
                 .unwrap();
         }
@@ -919,7 +1460,7 @@ pub(crate) mod tests {
     fn malformed_redirect_never_exposes_location_query_credentials() {
         let server = Server::new();
         let url = server.url.replace("/{z}/{x}/{y}", "/redirect/0/0/0");
-        assert_eq!(fetch(&url).unwrap_err(), "HTTP protocol error");
+        assert_eq!(fetch(&url).unwrap_err(), "HTTP status 302");
         assert_eq!(server.requests.load(Ordering::SeqCst), 1);
     }
     #[test]
@@ -970,7 +1511,7 @@ pub(crate) mod tests {
         assert_eq!(layer.pending.len(), 2);
         wait(&mut layer, &ctx);
         assert!(layer.cache.is_empty());
-        assert_eq!(server.requests.load(Ordering::SeqCst), 2);
+        assert!(server.requests.load(Ordering::SeqCst) <= CONCURRENT);
     }
 
     #[test]
@@ -997,5 +1538,218 @@ pub(crate) mod tests {
             y: Range::new(edge_mid - 1.0, (edge_mid + corners_min_n) / 2.0),
         };
         assert!(intersects(b, view));
+    }
+    fn cache_options(server: &Server, directory: &std::path::Path) -> crate::settings::Options {
+        crate::settings::Options {
+            tile_preset: crate::map_presets::Preset::Custom,
+            tile_url: server.url.clone(),
+            cache_directory: directory.to_string_lossy().into_owned(),
+            ..Default::default()
+        }
+    }
+    fn temp() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "plot-map-worker-{}",
+            mrtklib_egui_supervisor::generate_token()
+        ))
+    }
+    #[test]
+    fn jpeg_fixture_decodes_and_provider_zoom_clamps() {
+        let rgb = image::RgbImage::from_pixel(2, 3, image::Rgb([40, 80, 120]));
+        let mut jpeg = std::io::Cursor::new(Vec::new());
+        rgb.write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
+        assert_eq!(decode(jpeg.get_ref()).unwrap().size, [2, 3]);
+        let origin = llh_to_ecef([35.0, 139.0, 0.0]);
+        for preset in crate::map_presets::Preset::ALL {
+            let (min, max) = preset.zooms();
+            let close = Bounds {
+                x: Range::new(-0.01, 0.01),
+                y: Range::new(-0.01, 0.01),
+            };
+            assert!(
+                working_tiles_at(origin, close, 1000.0, (min, max))
+                    .unwrap()
+                    .iter()
+                    .all(|t| t.z == max)
+            );
+            assert_eq!(zoom(35.0, 1e9).clamp(min, max), min);
+        }
+    }
+    #[test]
+    fn disk_readback_conditional_304_clear_and_missing_tile() {
+        let server = Server::with_cache_headers(
+            "Cache-Control: max-age=1, stale-while-revalidate=60\r\nETag: \"tile\"\r\nLast-Modified: Tue, 31 Dec 2019 00:00:00 GMT\r\n",
+        );
+        let directory = temp();
+        let options = cache_options(&server, &directory);
+        let ctx = egui::Context::default();
+        let tile = Tile { z: 18, x: 1, y: 1 };
+        let mut layer = TileLayer::default();
+        layer.configure_options(&options, Ok(directory.clone()));
+        assert!(!directory.exists());
+        layer.traffic.lock().unwrap().visible = None;
+        layer.request(tile, &ctx);
+        wait(&mut layer, &ctx);
+        assert_eq!(server.requests.load(Ordering::SeqCst), 1);
+        assert!(directory.join("README.txt").exists());
+        assert!(layer.disk_size().unwrap() > 0);
+        layer.reset();
+        layer.traffic.lock().unwrap().visible = None;
+        layer.request(tile, &ctx);
+        wait(&mut layer, &ctx);
+        assert_eq!(
+            server.requests.load(Ordering::SeqCst),
+            1,
+            "fresh disk read must avoid HTTP"
+        );
+        std::thread::sleep(Duration::from_millis(1100));
+        layer.request(tile, &ctx);
+        wait(&mut layer, &ctx);
+        assert_eq!(server.requests.load(Ordering::SeqCst), 2);
+        assert!(layer.status()[0].contains("304=1"));
+        assert!(layer.errors.is_empty(), "{:?}", layer.errors);
+        layer.clear_disk(Ok(directory.clone()), &ctx);
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while layer.maintenance_pending {
+            assert!(std::time::Instant::now() < deadline);
+            layer.poll(&ctx);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(layer.disk_size(), Some(0));
+        let mut missing = options;
+        missing.tile_url = server.url.replace("/{z}", "/missing/{z}");
+        layer.configure_options(&missing, Ok(directory.clone()));
+        layer.traffic.lock().unwrap().visible = None;
+        layer.request(tile, &ctx);
+        wait(&mut layer, &ctx);
+        assert!(layer.failed.contains(&tile));
+        assert!(layer.errors.is_empty());
+        assert!(layer.status()[0].contains("404=1"));
+        layer.request(tile, &ctx);
+        assert!(layer.pending.is_empty());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+    #[test]
+    fn unwritable_cache_reports_one_error_and_keeps_fetching_without_disk() {
+        let server = Server::new();
+        let directory = temp();
+        std::fs::write(&directory, b"not a directory").unwrap();
+        let options = cache_options(&server, &directory);
+        let ctx = egui::Context::default();
+        let mut layer = TileLayer::default();
+        layer.configure_options(&options, Ok(directory.clone()));
+        layer.traffic.lock().unwrap().visible = None;
+        for x in 0..3 {
+            layer.request(Tile { z: 2, x, y: 1 }, &ctx);
+            wait(&mut layer, &ctx);
+        }
+        assert_eq!(layer.errors.len(), 1);
+        assert!(layer.errors[0].contains("running without disk cache"));
+        assert_eq!(layer.cache.len(), 3);
+        assert_eq!(server.requests.load(Ordering::SeqCst), 3);
+        std::fs::remove_file(directory).unwrap();
+    }
+    #[test]
+    fn pan_zoom_and_fix_center_playback_obey_visible_set_rate_and_validation_caps() {
+        let server = Server::with_cache_headers(
+            "Cache-Control: max-age=2, stale-while-revalidate=600\r\nAge: 100\r\nETag: \"tile\"\r\nLast-Modified: Tue, 31 Dec 2019 00:00:00 GMT\r\n",
+        );
+        let directory = temp();
+        let options = cache_options(&server, &directory);
+        let ctx = egui::Context::default();
+        let mut layer = TileLayer::default();
+        layer.configure_options(&options, Ok(directory.clone()));
+        let origin = llh_to_ecef([35.0, 139.0, 0.0]);
+        let mut viewport = crate::navigation::Viewport::default();
+        viewport.track = Bounds {
+            x: Range::new(-1.0, 1.0),
+            y: Range::new(-1.0, 1.0),
+        };
+        let mut playback = crate::playback::Playback::default();
+        playback.set_show_track(true);
+        playback.set_animating(true, 0.0);
+        let mut union = HashSet::new();
+        let start = std::time::Instant::now();
+        for frame in 0..150 {
+            let elapsed = start.elapsed().as_secs_f64();
+            if frame < 45 {
+                playback.tick(elapsed, &options, 0, 1000);
+                let east = playback.indices[0] as f64 * 10.0;
+                playback.fixes(0, true).follow(
+                    &mut viewport,
+                    elapsed,
+                    [Some(east), Some(east / 2.0), Some(0.0)],
+                );
+                let span = if frame < 15 {
+                    2.0
+                } else if frame < 30 {
+                    100.0
+                } else {
+                    4.0
+                };
+                viewport.track.x = Range::new(
+                    viewport.track.x.center() - span,
+                    viewport.track.x.center() + span,
+                );
+                viewport.track.y = Range::new(
+                    viewport.track.y.center() - span,
+                    viewport.track.y.center() + span,
+                );
+            }
+            let visible =
+                working_tiles_at(origin, viewport.track, 500.0, options.tile_preset.zooms())
+                    .unwrap();
+            union.extend(visible.iter().copied());
+            layer.images(&ctx, origin, viewport.track, 500.0);
+            assert!(layer.pending.len() <= CONCURRENT);
+            // Each request observed so far must have been visible when the gate
+            // admitted it; the gate's own current-set check also covers queued pans.
+            layer.poll(&ctx);
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        layer.pause();
+        wait(&mut layer, &ctx);
+        let log = server.log.lock().unwrap();
+        let bound_from_views = union.len() * (1 + (start.elapsed().as_secs() / 2) as usize);
+        let bound_from_rate = 1 + (start.elapsed().as_millis() / 334) as usize;
+        assert!(log.len() <= bound_from_views.min(bound_from_rate));
+        assert!(
+            log.windows(2)
+                .all(|pair| pair[1].0.duration_since(pair[0].0) >= Duration::from_millis(320))
+        );
+        let mut per_tile = std::collections::HashMap::<String, Vec<std::time::Instant>>::new();
+        for (time, request) in log.iter() {
+            let path = request
+                .lines()
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .nth(1)
+                .unwrap();
+            let fields: Vec<_> = path.trim_start_matches('/').split('/').collect();
+            let tile = Tile {
+                z: fields[0].parse().unwrap(),
+                x: fields[1].parse().unwrap(),
+                y: fields[2].parse().unwrap(),
+            };
+            assert!(union.contains(&tile));
+            per_tile.entry(path.into()).or_default().push(*time);
+        }
+        assert!(
+            per_tile.values().any(|times| times.len() > 1),
+            "stationary tiles must be revalidated"
+        );
+        for times in per_tile.values() {
+            assert!(
+                times
+                    .windows(2)
+                    .all(|p| p[1].duration_since(p[0]) >= Duration::from_millis(1990)),
+                "Age-stale unchanged tile revalidated too often"
+            );
+        }
+        assert!(layer.status()[0].contains("304="));
+        assert!(layer.errors.is_empty(), "{:?}", layer.errors);
+        drop(log);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

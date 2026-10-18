@@ -2,6 +2,11 @@
 use egui_kittest::kittest::{By, NodeT, Queryable};
 
 fn assert_widget_layout<State>(h: &egui_kittest::Harness<'_, State>, bounds: egui::Rect) {
+    assert_widget_layout_with_clip(h, bounds, |rect, _| rect);
+}
+
+fn assert_widget_layout_with_clip<State>(h: &egui_kittest::Harness<'_, State>, bounds: egui::Rect,
+    visible_rect: impl Fn(egui::Rect, egui::accesskit::NodeId) -> egui::Rect) {
     use egui::accesskit::Role;
     let tolerance = 1.0 / h.ctx.pixels_per_point();
     let widgets: Vec<_> = h
@@ -28,7 +33,7 @@ fn assert_widget_layout<State>(h: &egui_kittest::Harness<'_, State>, bounds: egu
             }
             (
                 format!("{node:?}"),
-                node.rect(),
+                visible_rect(node.rect(), area.accesskit_node().locate().0),
                 area.accesskit_node().locate().0,
             )
         })

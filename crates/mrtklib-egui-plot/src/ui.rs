@@ -3,6 +3,7 @@ use crate::{
     controller::Controller,
     data::{self, Sample},
     grid, map,
+    map_options::MapSection,
     navigation::{self, Area, Bounds, DragMode, Range, Target as ViewTarget, Viewport},
     playback::{Fixes, Playback},
     settings::{GRID_FORMATS, ORIGIN_RANGES, ORIGINS, Options, PLOTS, SIZES, TEXT_SIZE_RANGE},
@@ -22,6 +23,10 @@ pub(crate) struct PlotApp {
     discard_dialog: bool,
     options: Option<Options>,
     options_error: Option<String>,
+    #[cfg(test)]
+    options_body: egui::Rect,
+    map_notice: Option<Options>,
+    map_section: MapSection,
     viewport: Viewport,
     geometry: Option<Geometry>,
     drag: Option<Drag>,
@@ -128,6 +133,10 @@ impl PlotApp {
             discard_dialog: false,
             options: None,
             options_error: None,
+            #[cfg(test)]
+            options_body: egui::Rect::NOTHING,
+            map_notice: None,
+            map_section: MapSection::default(),
             viewport: Viewport::default(),
             geometry: None,
             drag: None,
@@ -150,8 +159,17 @@ impl PlotApp {
     }
     fn update_logic(&mut self, ctx: &egui::Context) {
         self.remember_error();
-        self.tiles
-            .configure(&self.controller.settings.options.tile_url);
+        self.tiles.configure_options(
+            &self.controller.settings.options,
+            self.controller
+                .cache_path(&self.controller.settings.options),
+        );
+        if !self.controller.settings.map
+            || self.controller.settings.plot != 0
+            || self.map_disabled_reason().is_some()
+        {
+            self.tiles.pause();
+        }
         self.tiles.poll(ctx);
         self.controller.poll();
         if let Some((slot, dialog)) = &self.dialog {
@@ -893,6 +911,7 @@ impl PlotApp {
                 }
                 if ui.button("Options...").clicked() {
                     self.options = Some(self.controller.settings.options.clone());
+                    self.map_section = MapSection::default();
                     self.options_error = None;
                     ui.close();
                 }
@@ -1036,7 +1055,16 @@ impl PlotApp {
                     egui::Button::new("Map").selected(self.controller.settings.map),
                 );
                 if response.clicked() {
-                    self.controller.settings.map = !self.controller.settings.map;
+                    if self.controller.settings.map {
+                        self.controller.settings.map = false;
+                    } else if !self.controller.settings.options.map_notice_seen
+                        || self.controller.settings.options.show_map_notice
+                    {
+                        self.map_notice = Some(self.controller.settings.options.clone());
+                        self.map_section = MapSection::default();
+                    } else {
+                        self.controller.settings.map = true;
+                    }
                 }
                 response.on_disabled_hover_text(reason.unwrap_or_default());
             }
@@ -1193,6 +1221,7 @@ impl PlotApp {
         });
     }
     fn options_dialog(&mut self, ctx: &egui::Context) {
+        let cache_path = self.options.as_ref().map(|o| self.controller.cache_path(o));
         let Some(draft) = &mut self.options else {
             return;
         };
@@ -1213,184 +1242,203 @@ impl PlotApp {
             let mark_labels: Vec<_> = SIZES.iter().map(u32::to_string).collect();
             let mark_choices: Vec<_> = mark_labels.iter().map(String::as_str).collect();
             let cells = OptionCells::measure(ui, draft, &mark_choices);
-            let columns: [egui::Rect; 3] = ui
-                .horizontal_top(|ui| {
-                    std::array::from_fn(|column| {
-                        egui::Grid::new(("plot options column", column))
-                            .min_col_width(cells.row_width(ui))
-                            .min_row_height(ui.spacing().interact_size.y)
-                            .show(ui, |ui| match column {
-                                0 => {
-                                    cells.row(ui, "Time Format", |ui| {
-                                        let mut value = if draft.week_time {
-                                            0
-                                        } else if draft.utc {
-                                            2
-                                        } else {
-                                            1
-                                        };
-                                        let response = option_combo(
-                                            ui,
-                                            "time format",
-                                            &mut value,
-                                            &TIME_FORMATS,
-                                        );
-                                        draft.week_time = value == 0;
-                                        draft.utc = value == 2;
-                                        response
-                                    });
-                                    cells.row(ui, "Lat/Lon Format", |ui| {
-                                        let mut value = usize::from(draft.dms);
-                                        let response = option_combo(
-                                            ui,
-                                            "lat lon format",
-                                            &mut value,
-                                            &LAT_LON_FORMATS,
-                                        );
-                                        draft.dms = value == 1;
-                                        response
-                                    });
-                                    cells.row(ui, "Show Statistics", |ui| {
-                                        ui.checkbox(&mut draft.statistics, "")
-                                    });
-                                }
-                                1 => {
-                                    cells.row(ui, "Grid/Grid Label", |ui| {
-                                        option_combo(
-                                            ui,
-                                            "grid format",
-                                            &mut draft.show_g_label,
-                                            &GRID_FORMATS,
-                                        )
-                                    });
-                                    cells.row(ui, "Auto Fit", |ui| {
-                                        let mut value = usize::from(draft.auto_fit);
-                                        let response = option_combo(
-                                            ui,
-                                            "auto fit",
-                                            &mut value,
-                                            &AUTO_FIT_CHOICES,
-                                        );
-                                        draft.auto_fit = value == 1;
-                                        response
-                                    });
-                                    cells.row(ui, "Y-Range (± m)", |ui| {
-                                        ui.add(egui::DragValue::new(&mut draft.y_range).speed(0.1))
-                                    });
-                                    cells.row(ui, "Coordinate Origin", |ui| {
-                                        option_combo(
-                                            ui,
-                                            "coordinate origin",
-                                            &mut draft.origin,
-                                            &ORIGINS,
-                                        )
-                                    });
-                                }
-                                _ => {
-                                    cells.row(ui, "Plot Style", |ui| {
-                                        option_combo(
-                                            ui,
-                                            "plot style",
-                                            &mut draft.style,
-                                            &PLOT_STYLES,
-                                        )
-                                    });
-                                    cells.row(ui, "Mark Size", |ui| {
-                                        let mut index = SIZES
-                                            .iter()
-                                            .position(|size| *size == draft.mark_size)
-                                            .expect("validated mark size");
-                                        let response = option_combo(
-                                            ui,
-                                            "mark size",
-                                            &mut index,
-                                            &mark_choices,
-                                        );
-                                        draft.mark_size = SIZES[index];
-                                        response
-                                    });
-                                    for (label, value) in [
-                                        ("Grid label size", &mut draft.grid_label_size),
-                                        ("Statistics size", &mut draft.statistics_size),
-                                    ] {
-                                        cells.row(ui, label, |ui| {
-                                            ui.add(
-                                                egui::DragValue::new(value)
-                                                    .range(TEXT_SIZE_RANGE)
-                                                    .clamp_existing_to_range(false)
-                                                    .speed(0.5)
-                                                    .suffix(" pt"),
-                                            )
-                                        });
-                                    }
-                                    cells
+            let width = cells.row_width(ui) * 3.0 + ui.spacing().item_spacing.x * 2.0;
+            ui.set_width(width.min(layout::modal_size(ui).x));
+            let body_height = layout::modal_body_height(ui, self.options_error.as_deref());
+            let body = egui::ScrollArea::both()
+                .max_height(body_height)
+                .show(ui, |ui| {
+                    let columns: [egui::Rect; 3] = ui
+                        .horizontal_top(|ui| {
+                            std::array::from_fn(|column| {
+                                egui::Grid::new(("plot options column", column))
+                                    .min_col_width(cells.row_width(ui))
+                                    .min_row_height(ui.spacing().interact_size.y)
+                                    .show(ui, |ui| match column {
+                                        0 => {
+                                            cells.row(ui, "Time Format", |ui| {
+                                                let mut value = if draft.week_time {
+                                                    0
+                                                } else if draft.utc {
+                                                    2
+                                                } else {
+                                                    1
+                                                };
+                                                let response = option_combo(
+                                                    ui,
+                                                    "time format",
+                                                    &mut value,
+                                                    &TIME_FORMATS,
+                                                );
+                                                draft.week_time = value == 0;
+                                                draft.utc = value == 2;
+                                                response
+                                            });
+                                            cells.row(ui, "Lat/Lon Format", |ui| {
+                                                let mut value = usize::from(draft.dms);
+                                                let response = option_combo(
+                                                    ui,
+                                                    "lat lon format",
+                                                    &mut value,
+                                                    &LAT_LON_FORMATS,
+                                                );
+                                                draft.dms = value == 1;
+                                                response
+                                            });
+                                            cells.row(ui, "Show Statistics", |ui| {
+                                                ui.checkbox(&mut draft.statistics, "")
+                                            });
+                                        }
+                                        1 => {
+                                            cells.row(ui, "Grid/Grid Label", |ui| {
+                                                option_combo(
+                                                    ui,
+                                                    "grid format",
+                                                    &mut draft.show_g_label,
+                                                    &GRID_FORMATS,
+                                                )
+                                            });
+                                            cells.row(ui, "Auto Fit", |ui| {
+                                                let mut value = usize::from(draft.auto_fit);
+                                                let response = option_combo(
+                                                    ui,
+                                                    "auto fit",
+                                                    &mut value,
+                                                    &AUTO_FIT_CHOICES,
+                                                );
+                                                draft.auto_fit = value == 1;
+                                                response
+                                            });
+                                            cells.row(ui, "Y-Range (± m)", |ui| {
+                                                ui.add(
+                                                    egui::DragValue::new(&mut draft.y_range)
+                                                        .speed(0.1),
+                                                )
+                                            });
+                                            cells.row(ui, "Coordinate Origin", |ui| {
+                                                option_combo(
+                                                    ui,
+                                                    "coordinate origin",
+                                                    &mut draft.origin,
+                                                    &ORIGINS,
+                                                )
+                                            });
+                                        }
+                                        _ => {
+                                            cells.row(ui, "Plot Style", |ui| {
+                                                option_combo(
+                                                    ui,
+                                                    "plot style",
+                                                    &mut draft.style,
+                                                    &PLOT_STYLES,
+                                                )
+                                            });
+                                            cells.row(ui, "Mark Size", |ui| {
+                                                let mut index = SIZES
+                                                    .iter()
+                                                    .position(|size| *size == draft.mark_size)
+                                                    .expect("validated mark size");
+                                                let response = option_combo(
+                                                    ui,
+                                                    "mark size",
+                                                    &mut index,
+                                                    &mark_choices,
+                                                );
+                                                draft.mark_size = SIZES[index];
+                                                response
+                                            });
+                                            for (label, value) in [
+                                                ("Grid label size", &mut draft.grid_label_size),
+                                                ("Statistics size", &mut draft.statistics_size),
+                                            ] {
+                                                cells.row(ui, label, |ui| {
+                                                    ui.add(
+                                                        egui::DragValue::new(value)
+                                                            .range(TEXT_SIZE_RANGE)
+                                                            .clamp_existing_to_range(false)
+                                                            .speed(0.5)
+                                                            .suffix(" pt"),
+                                                    )
+                                                });
+                                            }
+                                            cells
                                         .row(ui, "Animation step", |ui| {
                                             ui.add(egui::DragValue::new(&mut draft.anim_cycle))
                                         })
                                         .on_hover_text(
                                             "Epochs per tick; nonpositive values act as one",
                                         );
-                                    cells
-                                        .row(ui, "Update cycle (ms)", |ui| {
-                                            ui.add(egui::DragValue::new(&mut draft.ref_cycle))
-                                        })
-                                        .on_hover_text("Zero disables animation ticks");
-                                }
+                                            cells
+                                                .row(ui, "Update cycle (ms)", |ui| {
+                                                    ui.add(egui::DragValue::new(
+                                                        &mut draft.ref_cycle,
+                                                    ))
+                                                })
+                                                .on_hover_text("Zero disables animation ticks");
+                                        }
+                                    })
+                                    .response
+                                    .rect
                             })
-                            .response
-                            .rect
-                    })
-                })
-                .inner;
-            let block = columns.into_iter().reduce(egui::Rect::union).unwrap();
-            // The shared LLH row starts at the actual middle label column and
-            // uses the remaining span up to the actual right column's edge.
-            let row_height = ui.spacing().interact_size.y.max(
-                ui.text_style_height(&ui.style().drag_value_text_style)
-                    .max(ui.text_style_height(&egui::TextStyle::Body))
-                    + ui.spacing().button_padding.y * 2.0,
-            );
-            let row = egui::Rect::from_min_size(
-                egui::pos2(columns[1].left(), ui.cursor().top()),
-                egui::vec2(columns[2].right() - columns[1].left(), row_height),
-            );
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(row)
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                |ui| {
-                    cells.label(ui, "Lat/Lon/Hgt");
-                    let count = draft.llh.len();
-                    for (i, label) in ["Latitude (deg)", "Longitude (deg)", "Height (m)"]
-                        .iter()
-                        .enumerate()
-                    {
-                        let remaining = (count - i) as f32;
-                        let width = (ui.available_width()
-                            - ui.spacing().item_spacing.x * (remaining - 1.0))
-                            / remaining;
-                        ui.add_enabled_ui(draft.origin == 5, |ui| {
-                            ui.add_sized(
-                                egui::vec2(width, row_height),
-                                egui::DragValue::new(&mut draft.llh[i])
-                                    .speed(if i < 2 { 0.000001 } else { 0.1 })
-                                    .max_decimals(if i < 2 { 9 } else { 4 }),
-                            )
                         })
-                        .inner
-                        .on_hover_text(*label);
+                        .inner;
+                    let block = columns.into_iter().reduce(egui::Rect::union).unwrap();
+                    // The shared LLH row starts at the actual middle label column and
+                    // uses the remaining span up to the actual right column's edge.
+                    let row_height = ui.spacing().interact_size.y.max(
+                        ui.text_style_height(&ui.style().drag_value_text_style)
+                            .max(ui.text_style_height(&egui::TextStyle::Body))
+                            + ui.spacing().button_padding.y * 2.0,
+                    );
+                    let row = egui::Rect::from_min_size(
+                        egui::pos2(columns[1].left(), ui.cursor().top()),
+                        egui::vec2(columns[2].right() - columns[1].left(), row_height),
+                    );
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(row)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                        |ui| {
+                            cells.label(ui, "Lat/Lon/Hgt");
+                            let count = draft.llh.len();
+                            for (i, label) in ["Latitude (deg)", "Longitude (deg)", "Height (m)"]
+                                .iter()
+                                .enumerate()
+                            {
+                                let remaining = (count - i) as f32;
+                                let width = (ui.available_width()
+                                    - ui.spacing().item_spacing.x * (remaining - 1.0))
+                                    / remaining;
+                                ui.add_enabled_ui(draft.origin == 5, |ui| {
+                                    ui.add_sized(
+                                        egui::vec2(width, row_height),
+                                        egui::DragValue::new(&mut draft.llh[i])
+                                            .speed(if i < 2 { 0.000001 } else { 0.1 })
+                                            .max_decimals(if i < 2 { 9 } else { 4 }),
+                                    )
+                                })
+                                .inner
+                                .on_hover_text(*label);
+                            }
+                        },
+                    );
+                    ui.separator();
+                    if self.map_section.show(
+                        ui,
+                        draft,
+                        block.width(),
+                        cache_path.clone().unwrap(),
+                        self.tiles.disk_size_at(cache_path.as_ref().unwrap()),
+                    ) {
+                        self.tiles.clear_disk(cache_path.clone().unwrap(), ctx);
                     }
-                },
-            );
-            ui.separator();
-            ui.heading("Map");
-            ui.label("Tile URL ({z}/{x}/{y})");
-            ui.add(egui::TextEdit::singleline(&mut draft.tile_url).desired_width(block.width()));
-            ui.label("Tile attribution");
-            ui.add(
-                egui::TextEdit::singleline(&mut draft.tile_attribution)
-                    .desired_width(block.width()),
-            );
+                });
+            #[cfg(test)]
+            {
+                self.options_body = body.inner_rect;
+            }
+            #[cfg(not(test))]
+            let _ = body;
             if let Some(e) = &self.options_error {
                 ui.colored_label(Color32::RED, mask(e, &[]));
             }
@@ -1412,6 +1460,68 @@ impl PlotApp {
                     self.options_error = None;
                 }
                 Err(e) => self.options_error = Some(e),
+            }
+        }
+    }
+    fn map_notice_dialog(&mut self, ctx: &egui::Context) {
+        let cache_path = self
+            .map_notice
+            .as_ref()
+            .map(|o| self.controller.cache_path(o));
+        let Some(draft) = &mut self.map_notice else {
+            return;
+        };
+        let mut ok = false;
+        let mut cancel = false;
+        layout::modal(ctx, egui::Id::new("map notice")).show(ctx, |ui| {
+            ui.heading("Enable Map");
+            let width = layout::modal_size(ui).x.min(
+                text_width(
+                    ui,
+                    "Freshness when the server gives none  100000 days",
+                    egui::TextStyle::Body,
+                ) + ui.spacing().button_padding.x * 2.0,
+            );
+            ui.set_width(width);
+            let height = layout::modal_body_height(ui, self.options_error.as_deref());
+            egui::ScrollArea::vertical()
+                .max_height(height)
+                .show(ui, |ui| {
+                    ui.label(egui::RichText::new(crate::map_presets::MAP_NOTES));
+                    if self.map_section.show(
+                        ui,
+                        draft,
+                        width,
+                        cache_path.clone().unwrap(),
+                        self.tiles.disk_size_at(cache_path.as_ref().unwrap()),
+                    ) {
+                        self.tiles.clear_disk(cache_path.clone().unwrap(), ctx);
+                    }
+                });
+            if let Some(error) = &self.options_error {
+                ui.colored_label(Color32::RED, mask(error, &[]));
+            }
+            ui.horizontal(|ui| {
+                ok = ui.button("OK").clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        if cancel {
+            self.map_notice = None;
+            self.map_section = MapSection::default();
+            self.options_error = None;
+        } else if ok {
+            let mut draft = self.map_notice.as_ref().unwrap().clone();
+            draft.map_notice_seen = true;
+            match self.controller.apply_options(draft) {
+                Ok(()) => {
+                    self.controller.settings.map = true;
+                    self.controller.persist();
+                    self.map_notice = None;
+                    self.map_section = MapSection::default();
+                    self.options_error = None;
+                }
+                Err(error) => self.options_error = Some(error),
             }
         }
     }
@@ -1601,6 +1711,7 @@ impl PlotApp {
     }
     fn info_items(&self) -> Vec<(bool, String)> {
         let mut items = Vec::new();
+        items.extend(self.tiles.status().into_iter().map(|s| (false, s)));
         items.extend(self.tiles.errors.iter().cloned().map(|e| (true, e)));
         for e in &self.errors {
             items.push((true, e.clone()));
@@ -1671,7 +1782,7 @@ impl PlotApp {
             });
     }
     fn map_disabled_reason(&self) -> Option<String> {
-        if self.controller.settings.options.tile_url.is_empty() {
+        if self.controller.settings.options.map_url().is_empty() {
             Some("Set a tile URL in Options to enable Map".into())
         } else {
             self.controller.absolute_origin().err()
@@ -1947,9 +2058,9 @@ impl PlotApp {
                 })
             })
             .inner;
-        if map_origin.is_some() && !o.tile_attribution.is_empty() {
+        if map_origin.is_some() && !o.map_attribution().is_empty() {
             let rect = *response.transform.frame();
-            let attribution = mask(&o.tile_attribution, &[]);
+            let attribution = mask(o.map_attribution(), &[]);
             let galley = ui.painter().layout_no_wrap(
                 attribution.clone(),
                 egui::TextStyle::Small.resolve(ui.style()),
@@ -1964,16 +2075,14 @@ impl PlotApp {
                 .rect_filled(rect, 0.0, Color32::from_white_alpha(220));
             ui.scope(|ui| {
                 ui.set_clip_rect(*response.transform.frame());
-                ui.put(
-                    rect,
-                    egui::Label::new(
-                        egui::RichText::new(attribution)
-                            .small()
-                            .color(Color32::BLACK),
-                    )
-                    .extend()
-                    .selectable(false),
-                );
+                let text = egui::RichText::new(attribution)
+                    .small()
+                    .color(Color32::BLACK);
+                if let Some(link) = o.tile_preset.attribution_link() {
+                    ui.put(rect, egui::Hyperlink::from_label_and_url(text, link));
+                } else {
+                    ui.put(rect, egui::Label::new(text).extend().selectable(false));
+                }
             });
         }
         if response.response.hovered()
@@ -2188,6 +2297,7 @@ impl PlotApp {
         }
         self.info_window(ui.ctx());
         self.options_dialog(ui.ctx());
+        self.map_notice_dialog(ui.ctx());
     }
 }
 // rtktrace include/rtktrace/plot/batch.hpp:40–48 (Q0…Q6).

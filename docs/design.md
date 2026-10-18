@@ -588,7 +588,9 @@ References prefixed `rtktrace/` use the `hal1278/rtktrace` repository at commit 
   Time-plot axis labels and other text keep their existing fonts.
   The percentage basis remains in the status bar, so it adds no Options row.
   Animation step retains epochs-per-tick semantics and Update cycle retains the zero-disables rule, explained on hover.
-  Map Tile URL and attribution occupy full-width rows below the columns because RTKPLOT keeps tile settings in a separate Map View Options dialog (`mapviewopt.dfm:25–46,83–165`), while this GUI keeps one Options page.
+  The shared Map section follows the columns because RTKPLOT keeps tile settings in a separate Map View Options dialog (`mapviewopt.dfm:25–46,83–165`), while this GUI keeps one Options page.
+  Custom's Tile URL and attribution occupy full-width rows; preset selection, provider notes, cache controls and the notice preference are shared with the first-use popup.
+  The body scrolls within the measured viewport budget and keeps OK and Cancel outside the scrolling body.
   The existing URL validation, draft/cancel behavior and settings error handling apply to all these fields.
 - Position and ground-track statistics use all filtered samples, independently of the viewport: AVE, sample STD (n−1, zero for a singleton), and RMS about zero.
   With Height selected, the absolute ellipsoidal height has no zero reference, so its panel omits RMS (it would only repeat AVE); the difference dH keeps it.
@@ -620,15 +622,33 @@ References prefixed `rtktrace/` use the `hal1278/rtktrace` repository at commit 
   No separate map widget is used.
 - Map starts OFF and is persisted in Plot's JSON settings.
   Its toolbar toggle appears only for Gnd Trk.
-  An empty tile URL disables it with a hint to Options.
-  Otherwise it requires exactly the same absolute, non-difference selection and valid origin as the off-point latitude/longitude status text: every shown dataset must be absolute, and the selected origin must be available.
+  It requires exactly the same absolute, non-difference selection and valid origin as the off-point latitude/longitude status text: every shown dataset must be absolute, and the selected origin must be available.
   A temporarily unavailable map retains the toggle preference.
-  Options stores one Web Mercator XYZ tile URL template containing `{z}`, `{x}`, `{y}` and one attribution text.
-  Both default to empty, including when older settings omit them.
-  The user supplies a server and must follow its terms of use, including attribution.
-  The URL is shown as ordinary editable text in Options; diagnostics use the shared credential mask, and attribution appears in the lower-right graph corner while Map is enabled and available.
-- Tile zoom matches a 256-pixel tile's ground resolution at the origin latitude to the current metres per physical screen pixel, rounded to the nearest zoom and clamped to 0…18.
-  The cap avoids excessive detail and request churn at GNSS-scale zoom levels.
+  No tile network access or cache-directory I/O starts until Map is enabled; Clear cache is an explicit cache-management action.
+  An empty Custom URL disables Map with a hint to Options.
+- Map presets are GSI pale, GSI standard, GSI photo, OpenStreetMap and Custom.
+  OpenStreetMap is the default because it is worldwide and follows RTKPLOT's default (`plotmain.cpp:2754–2755`).
+  Presets put real provider URLs in the code and documentation, reversing the earlier user-supplied-URLs-only rule.
+  GSI pale uses `https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png` and GSI standard uses `https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png`, with zoom 5–18 for Japan and its surroundings.
+  GSI photo uses JPEG at `https://cyberjapandata.gsi.go.jp/xyz/seamlessphoto/{z}/{x}/{y}.jpg`, restricted to zoom 14–18.
+  GSI attribution is `出典：国土地理院`, linked to the [GSI tile list and usage information](https://maps.gsi.go.jp/development/ichiran.html).
+  Photo additionally credits `GRUS画像（© Axelspace）` because some tiles contain that imagery.
+  OpenStreetMap uses `https://tile.openstreetmap.org/{z}/{x}/{y}.png` at zoom 0–19, with clickable `© OpenStreetMap contributors` attribution linked to its [copyright page](https://www.openstreetmap.org/copyright).
+  Its notes link to the [tile usage policy](https://operations.osmfoundation.org/policies/tiles/), explain best-effort access and possible blocking without notice, and point API-key providers to Custom.
+  Custom keeps the user's Web Mercator XYZ template containing `{z}`, `{x}`, `{y}` and attribution text, with zoom 0–18.
+  URL and attribution editors appear only for Custom, preserving their values while another preset is selected.
+  Provider attribution, zoom limits and terms notes remain visible below the preset fields.
+  Attribution is drawn in the lower-right map corner; diagnostics use the shared credential mask.
+  The question mark after the Map heading explains network access, disk storage, provider terms and visible-only fetching without bulk download.
+- The first attempt to enable Map opens a modal draft, as does every later attempt while Show this notice when turning Map on is enabled.
+  The notice explains network fetching, the resolved cache location, terms and attribution, and uses exactly the same Map section code and validation as Options.
+  OK applies the draft, records that the notice was seen and enables Map; Cancel discards the draft and leaves Map off.
+  The notice checkbox in both dialogs is one persisted option, defaulting on.
+  OpenStreetMap requires the disk cache: selecting it enables the draft cache checkbox and displays the reason below it.
+  While selected, the checkbox is disabled with the same explanation on hover; hosting dialogs' OK buttons remain unaffected.
+  Loading OpenStreetMap with disk caching disabled rejects the settings file through the existing visible-defaults/no-overwrite error path.
+  Older settings with a nonempty tile URL migrate to Custom; other older settings select OpenStreetMap.
+- Tile zoom matches a 256-pixel tile's ground resolution at the origin latitude to the current metres per physical screen pixel, rounded to the nearest zoom and clamped to the selected preset's range.
   Latitude is clamped to Web Mercator's ±85.05112878° limit.
   Each tile is drawn as a textured mesh of 4×4 quads (two triangles each).
   All 25 vertices are converted from their Mercator tile coordinates through the existing WGS84 ECEF/ENU display conversions at the origin height; texture UVs stay linear in Mercator tile pixel space.
@@ -640,21 +660,46 @@ References prefixed `rtktrace/` use the `hal1278/rtktrace` repository at commit 
   If the visible tile set exceeds 256 textures, zoom is reduced until the complete set fits the cache.
   Obsolete in-flight arrivals are discarded, and eviction preserves the current visible set, so a stationary view finishes fetching without repeatedly evicting and requesting visible tiles.
   Excessive candidate extents report a diagnostic asking the user to zoom in.
-- The tile layer uses `ureq` on at most two worker threads at once, with channels, a 10-second request timeout and a `mrtklib-egui/<version>` User-Agent.
-  Workers decode PNG through `image`, then request repaint; the UI uploads textures.
-  Only PNG support is enabled.
+- The tile layer uses `ureq` with at most two owned request workers, a 10-second request timeout and a stable `mrtklib-egui/<version>` User-Agent.
+  An independent per-provider gate admits at most three request starts per second, without bursts.
+  Only current visible tiles enter the queue, and workers check generation and visibility again after waiting at the gate.
+  Old in-flight requests remain owned and count against the concurrency cap when the map is reset.
+  Redirects are reported as HTTP errors rather than making uncounted requests beyond the gate.
+  Request counts per provider for 200, 304, 404 and errors appear in Plot information.
+  A 404 is a missing tile and creates no information-window error.
+  Workers decode PNG and JPEG through `image`, then request repaint; the UI uploads textures.
   Responses are limited to 4 MiB and decoded images to 1024×1024 and a 16 MiB allocation limit.
-  The cache is memory-only, retains up to 256 textures with least-recently-used eviction, and never writes tiles to disk.
-  Requests start only while an available map is shown.
-  Failed tile IDs are retained for the current URL and are not retried on repaint or navigation.
-  Changing the URL, Reload or Clear resets the cache and permits retry; old in-flight requests remain counted against the concurrency limit and their results are discarded.
-  HTTP client errors are mapped to credential-free messages using fixed categories, HTTP status codes or I/O error kinds; URLs, header values and arbitrary error payloads are never formatted.
-  Distinct fetch/decode errors appear once in Plot information, without one entry per tile, and remain until Clear like other diagnostics.
-  Default tests use only explicitly started localhost servers.
-- Tile HTTPS uses `rustls` with the `ring` provider and `rustls-native-certs` to load the operating system's roots; certificate verification remains enabled.
-  `ureq` defaults, bundled certificate roots, compression and extra image formats are disabled.
-  `image` was already a PNG-only test dependency and is now also a runtime dependency.
-  All new crates are permissively licensed (checked with Cargo metadata).
+  The texture cache retains up to 256 textures and preserves the visible working set during LRU eviction.
+  Failed and missing tile IDs are retained for the current configuration rather than retried on repaint or navigation.
+  Changing map configuration, Reload or Clear resets the texture cache and permits retry; obsolete arrivals are discarded.
+  HTTP errors use fixed categories, status codes or I/O error kinds, never arbitrary URLs, headers or payloads.
+  Distinct errors appear once in Plot information and remain until Clear like other diagnostics.
+- The disk cache defaults on with a 500 MB total tile-and-metadata size cap.
+  Plain bodies live at `<cache directory>/<SHA-256 of the URL template>/<z>/<x>/<y>.png` or `.jpg`, with a sibling `<y>.meta` JSON sidecar.
+  Sidecars contain fetch, successful-validation and last-use times, response headers and a serialized `http-cache-semantics` policy using its serde support.
+  Plain files avoid a database dependency and retain expired bodies and validators for conditional requests.
+  The private HTTP policy supplies freshness decisions, conditional ETag/Last-Modified request headers and matching-body decisions and header replacement after a 304.
+  Cache-Control max-age takes precedence over Expires, and Age remains part of response age.
+  A configurable no-expiry heuristic supplies freshness only when neither max-age nor Expires is present, defaulting to seven days and allowing zero.
+  This matches OpenStreetMap's documented fallback duration without replacing explicit server expiry information.
+  `http-cache-semantics` does not support RFC 5861 stale-while-revalidate, so that extension is implemented around its policy: matching stale tiles are drawn during the advertised window while a visible-only revalidation runs.
+  No-cache, no-store and must-revalidate prohibit that stale reuse.
+  Revalidation starts no more than once per max-age interval since the last successful fetch or validation, independently of Age; zero-length intervals have a one-second minimum scheduling delay.
+  This cooldown never resets Age or makes an expired response fresh: if stale reuse is forbidden, the tile remains absent until validation is allowed.
+  Freshness and validation design references are [RFC 9111](https://www.rfc-editor.org/rfc/rfc9111.html) and [RFC 5861](https://www.rfc-editor.org/rfc/rfc5861.html).
+- The cache directory setting is empty by default, resolving to `<settings directory>/<executable file stem>-map-cache` using the same stem as `<stem>.json`.
+  Relative custom directories resolve against the settings directory; there is no cache-specific environment variable or alternative directory.
+  The folder picker uses the shared native-dialog worker.
+  Creating or writing the directory fails visibly in Plot information and disables disk use for that configuration; there is no silent location fallback.
+  The directory contains a short README.txt identifying mrtklib-egui-plot's disposable map cache and explaining that visible tiles are fetched again.
+  All cache reads, writes, size scans, eviction and clearing run off the UI thread.
+  Visible texture use updates disk LRU metadata in worker batches, at most once per 30 seconds.
+  Exceeding the cap removes the least recently used body/metadata pairs; Clear cache removes cache tile pairs and preserves unrelated files.
+  Options shows the resolved path and current measured size once Map has activated the cache, with a Clear cache action for that path.
+- Tile HTTPS uses `rustls` with the `ring` provider and `rustls-native-certs` for operating-system roots; certificate verification remains enabled.
+  `ureq` defaults, bundled roots, compression and image formats other than PNG/JPEG are disabled.
+  New caching and hashing dependencies have permissive licenses, as do the JPEG decoder and its helper crate.
+  Tests use explicitly started localhost servers and never fetch provider tiles.
 - Velocity/acceleration plots, `.stat`, observation plots, waypoints, arbitrary background images, export and live streams are outside this slice.
 
 ## Mock server

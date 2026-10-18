@@ -3,6 +3,8 @@ mod controller;
 mod data;
 mod grid;
 mod map;
+mod map_options;
+mod map_presets;
 mod navigation;
 mod playback;
 mod reader;
