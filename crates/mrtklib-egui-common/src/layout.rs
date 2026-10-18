@@ -49,9 +49,14 @@ pub fn choice_height(ui: &egui::Ui, count: usize) -> f32 {
 
 /// Available modal content, after its frame and a style-derived gap on every side.
 pub fn modal_size(ui: &egui::Ui) -> egui::Vec2 {
-    (ui.ctx().content_rect().size()
-        - egui::Frame::popup(ui.style()).total_margin().sum()
-        - ui.spacing().item_spacing * 2.0)
+    let frame = egui::Frame::popup(ui.style()).total_margin();
+    let gap = ui.spacing().item_spacing;
+    let parent = ui.ctx().content_rect();
+    // Also respect the current area origin while egui re-centres a resized
+    // dialog; a growing body must not extend beyond the parent's far edges.
+    let remaining = parent.max - ui.min_rect().min - gap - egui::vec2(frame.right, frame.bottom);
+    (parent.size() - frame.sum() - gap * 2.0)
+        .min(remaining)
         .max(egui::Vec2::ZERO)
 }
 
@@ -78,18 +83,74 @@ pub fn modal_body_height(ui: &egui::Ui, error: Option<&str>) -> f32 {
         .max(0.0)
 }
 
+/// Scroll only the modal body, retaining its heading, validation and footer.
+/// Expose its viewport and scroll extent to accessibility clients as well.
+pub fn modal_body<R>(
+    ui: &mut egui::Ui,
+    axes: [bool; 2],
+    error: Option<&str>,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let body = egui::ScrollArea::new(axes)
+        .id_salt("modal body")
+        .min_scrolled_height(0.0)
+        .max_height(modal_body_height(ui, error))
+        .show(ui, |ui| (ui.unique_id(), content(ui)));
+    ui.ctx().accesskit_node_builder(body.inner.0, |node| {
+        node.set_role(egui::accesskit::Role::ScrollView);
+        let rect = body.inner_rect;
+        node.set_bounds(egui::accesskit::Rect {
+            x0: rect.left().into(),
+            y0: rect.top().into(),
+            x1: rect.right().into(),
+            y1: rect.bottom().into(),
+        });
+        node.set_scroll_x(body.state.offset.x.into());
+        node.set_scroll_y(body.state.offset.y.into());
+        node.set_scroll_x_max(f64::from((body.content_size.x - rect.width()).max(0.0)));
+        node.set_scroll_y_max(f64::from((body.content_size.y - rect.height()).max(0.0)));
+    });
+    body.inner.1
+}
+
 /// Use style padding for edits as well as buttons.
 pub fn text_edit<'a>(ui: &egui::Ui, text: &'a mut String) -> egui::TextEdit<'a> {
     egui::TextEdit::singleline(text).margin(ui.spacing().button_padding)
 }
 
-/// Anchor in the parent's inset so cached area sizes cannot move growing
-/// contents outside the viewport on the first frame after a style change.
-pub fn modal(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
-    let gap = ctx.global_style().spacing.item_spacing;
-    egui::Modal::new(id).area(
-        egui::Modal::default_area(id)
-            .anchor(egui::Align2::LEFT_TOP, gap)
-            .default_size((ctx.content_rect().size() - gap * 2.0).max(egui::Vec2::ZERO)),
-    )
+/// A content-sized, centred modal with an inset parent constraint.
+pub struct Modal {
+    inner: egui::Modal,
+    id: egui::Id,
+}
+
+impl Modal {
+    pub fn show<R>(
+        self,
+        ctx: &egui::Context,
+        content: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> egui::ModalResponse<R> {
+        let previous = ctx.memory(|memory| memory.area_rect(self.id));
+        let response = self.inner.show(ctx, content);
+        // Area anchors use the previous size. Keep repainting until a content
+        // or font change has also settled the centred position.
+        if previous != Some(response.response.rect) {
+            ctx.request_repaint();
+        }
+        response
+    }
+}
+
+pub fn modal(ctx: &egui::Context, id: egui::Id) -> Modal {
+    let parent = ctx
+        .content_rect()
+        .shrink2(ctx.global_style().spacing.item_spacing);
+    Modal {
+        inner: egui::Modal::new(id).area(
+            egui::Modal::default_area(id)
+                .constrain_to(parent)
+                .default_size(parent.size()),
+        ),
+        id,
+    }
 }

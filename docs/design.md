@@ -63,8 +63,10 @@ Fixed widget dimensions break when the font, text size, language or display scal
 A control that must keep its size while its label changes, such as U/Height or % Epochs/% Interval, reserves the measured width of its widest possible text with style padding.
 Measurements are recomputed before layout on every pass, including the first frame and the first frame after a text-size change.
 Dialog margins and scrolling budgets use the parent viewport, frame margins, measured heading/footer heights and shared spacing.
-Modals are anchored to the parent's top left with a style-derived inset instead of being centred.
-This keeps their starting position independent of an old cached area size, which could push growing contents outside the viewport on a text-size change.
+Modals use measured content sizes and are centred on the parent window.
+Their outer bounds are capped to the parent with a shared-style inset only when the content needs more space.
+The body then scrolls, horizontally as well as vertically where the measured column layout requires it, while the heading, validation message and action buttons remain visible.
+The centred area is repainted until its measured content size and placement settle; while it grows, its viewport budget also respects the current distance to the parent's far edges.
 Toolbars keep their compact reference layout at the default style and wrap controls when their measured contents need more width.
 Custom toolbar glyphs use proportions of the allocated button rectangle, and status indicators use text height.
 These sizing rules preserve the RTKCONV and RTKPLOT control grouping, order, alignment and behaviours specified below.
@@ -491,7 +493,10 @@ References prefixed `rtktrace/` use the `hal1278/rtktrace` repository at commit 
   Otherwise it reports coordinates under the pointer: E/N on Gnd Trk, plus the pointer's latitude and longitude about the origin for absolute non-difference data under the same LLH/ENU rule (`plotinfo.cpp:376–393`), or time and the hovered panel's value on time plots.
   Outside the plots the cursor line is empty.
   Absolute Gnd Trk/Position epochs show both LLH and ENU when the measured status font width permits; otherwise the LLH/ENU button chooses one (default ENU), following RTKPLOT’s cursor-text switch (`plotmain.cpp:1299–1302`); when both fit, the button is hidden.
-  A hovered epoch decides; the decision is kept while the pointer leaves it, so the button stays reachable, and is otherwise made on the selected or first epoch after a width or sample change; the fit test measures the text column, whose width the button column does not change, so the button does not flicker at the threshold.
+  A hovered epoch or a ground-track pointer coordinate line decides using the exact line that is drawn.
+  The decision is kept while the pointer leaves the plot, so the button stays reachable, and is otherwise made on the selected or first epoch after a width or sample change.
+  The fit test measures the text column, whose width the button column does not change, so the button does not flicker at the threshold.
+  An off-point coordinate line does not use a representative epoch's longer timestamp/height text for this decision.
   Relative ENU and difference epochs show ENU because they have no absolute LLH; difference Height mode also appends the plotted `dH`.
   Cursor quality is `Q=n`, without a quality name.
 - Malformed-line counts, reader warnings (including geodetic-height and UTC/JST notes), per-slot file errors, settings errors and other diagnostics appear in Plot information.
@@ -563,7 +568,8 @@ References prefixed `rtktrace/` use the `hal1278/rtktrace` repository at commit 
   All three Grids share the resulting uniform label-cell width and uniform field-cell width.
   Each label/field pair occupies one explicitly sized Grid cell, with the Grid's minimum column width set to that measured row width, so egui's cached column advances cannot position fields over labels.
   Measurements are recomputed directly on every pass, without cached widths or a measurement/discard cycle; opening the dialog and changing text size therefore use the current geometry on their first frame.
-  The layout grows with font size and label/choice text rather than enforcing a pixel-width limit.
+  The logical content grows with font size and label/choice text rather than enforcing a pixel-width limit.
+  The centred dialog caps its visible body to the parent window with style margins and scrolls that content when needed.
   Each Map input occupies the full measured width of the three-column block, with its label above it.
   The column assignment, row order and rough proportions follow `plotopt.dfm` (label/field Left 12/102, 193/283, 373/467); those pixel coordinates are reference information only and are never literal layout dimensions.
   Omitted options leave no placeholder rows.
@@ -835,6 +841,9 @@ Harness construction renders and settles before returning, and an update can inc
 Separate callback-level assertions inspect icon glyph bounds and Navi's position label/value rectangles on every drawing pass, including the initial draw and the first pass after text-size changes.
 Conv regression tests cover long Station ID/Time Tolerance contents, wrapped validation messages with visible OK/Cancel buttons, and the form/action row order with taller font metrics.
 Grid tests count visible dotted geometry under the plot's clip rectangle; dotted quads may straddle fractional frame edges, so requiring every vertex to be inside the frame would depend on font-driven geometry.
+Dialog tests check content sizing, centring and containment at both text scales, including body scrolling after the viewport is capped.
+Status-fit tests derive their window widths from the rendered galley and actual text-column clip, at both text scales, for epoch and off-point lines.
+Modal accessibility scroll regions expose viewport bounds and content extents so containment and overlap checks distinguish visible controls from intentionally scrolled content.
 
 Conv's ignored `snapshot_` tests use `egui_kittest` 0.36.2 with only its `wgpu` feature and `image` PNG support.
 The harness calls the same drawing and logic methods as the native app, with the application's font/style setup and the actual initial 760 by 700 window size.

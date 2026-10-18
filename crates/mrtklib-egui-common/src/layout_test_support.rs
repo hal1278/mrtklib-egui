@@ -20,7 +20,11 @@ fn assert_widget_layout<State>(h: &egui_kittest::Harness<'_, State>, bounds: egu
             // Floating areas are separate windows; their intentional overlap with
             // the main form is not an overlap between sibling controls.
             let mut area = node;
+            let mut visible = node.rect();
             while let Some(parent) = area.parent() {
+                if parent.accesskit_node().role() == Role::ScrollView {
+                    visible = visible.intersect(parent.rect());
+                }
                 if parent.parent().is_none() {
                     break;
                 }
@@ -28,7 +32,7 @@ fn assert_widget_layout<State>(h: &egui_kittest::Harness<'_, State>, bounds: egu
             }
             (
                 format!("{node:?}"),
-                node.rect(),
+                visible,
                 area.accesskit_node().locate().0,
             )
         })

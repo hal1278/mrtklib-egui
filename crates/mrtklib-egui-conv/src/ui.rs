@@ -185,11 +185,11 @@ impl Conv {
             .as_ref()
             .map(|error| mrtklib_egui_supervisor::mask::mask(error, &[]));
         layout::modal(ctx, egui::Id::new("conversion options")).show(ctx, |ui| {
-            let width = layout::modal_size(ui).x;
+            let width = options_width(ui).min(layout::modal_size(ui).x);
             ui.set_width(width);
             ui.set_max_height(layout::modal_size(ui).y);
             ui.heading("Options");
-            egui::ScrollArea::vertical().max_height(layout::modal_body_height(ui, error.as_deref())).show(ui, |ui| {
+            layout::modal_body(ui, [false, true], error.as_deref(), |ui| {
                 ui.vertical(|ui| {
                     option_row(ui, "RINEX Ver", |ui| {
                         egui::ComboBox::from_id_salt("rinex version").selected_text(&draft.version).width(layout::combo_width(ui, &VERSIONS)).height(layout::choice_height(ui, VERSIONS.len())).show_ui(ui, |ui| {
@@ -285,23 +285,32 @@ impl Conv {
         let mut ok = false;
         let mut cancel = false;
         layout::modal(ctx, egui::Id::new("signal mask")).show(ctx, |ui| {
-            ui.set_width(layout::modal_size(ui).x);
+            let width = GROUPS
+                .iter()
+                .map(|group| {
+                    group
+                        .codes
+                        .iter()
+                        .map(|code| checkbox_width(ui, code) + ui.spacing().item_spacing.x)
+                        .sum::<f32>()
+                        + egui::Frame::group(ui.style()).total_margin().sum().x
+                })
+                .fold(0.0, f32::max);
+            ui.set_width(width.min(layout::modal_size(ui).x));
             ui.set_max_height(layout::modal_size(ui).y);
             ui.heading("Signal Mask");
-            egui::ScrollArea::vertical()
-                .max_height(layout::modal_body_height(ui, self.mask_error.as_deref()))
-                .show(ui, |ui| {
-                    for (values, group) in mask.0.iter_mut().zip(&GROUPS) {
-                        ui.group(|ui| {
-                            ui.label(group.name);
-                            ui.horizontal_wrapped(|ui| {
-                                for (checked, code) in values.iter_mut().zip(group.codes) {
-                                    ui.checkbox(checked, *code);
-                                }
-                            });
+            layout::modal_body(ui, [false, true], self.mask_error.as_deref(), |ui| {
+                for (values, group) in mask.0.iter_mut().zip(&GROUPS) {
+                    ui.group(|ui| {
+                        ui.label(group.name);
+                        ui.horizontal_wrapped(|ui| {
+                            for (checked, code) in values.iter_mut().zip(group.codes) {
+                                ui.checkbox(checked, *code);
+                            }
                         });
-                    }
-                });
+                    });
+                }
+            });
             if let Some(error) = &self.mask_error {
                 ui.colored_label(egui::Color32::DARK_RED, error);
             }
@@ -340,9 +349,26 @@ impl Conv {
             let mut wait = false;
             let mut kill = false;
             layout::modal(ctx, egui::Id::new("close conversion")).show(ctx, |ui| {
-                ui.set_max_width(layout::modal_size(ui).x);
+                let width = text_width(
+                    ui,
+                    "Killing the conversion may leave output files incomplete.",
+                    egui::TextStyle::Body,
+                )
+                .max(text_width(
+                    ui,
+                    "Conversion is running",
+                    egui::TextStyle::Heading,
+                ))
+                .max(
+                    button_size(ui, &["Wait"]).x
+                        + button_size(ui, &["Kill and close"]).x
+                        + ui.spacing().item_spacing.x,
+                );
+                ui.set_width(width.min(layout::modal_size(ui).x));
                 ui.heading("Conversion is running");
-                ui.label("Killing the conversion may leave output files incomplete.");
+                layout::modal_body(ui, [false, true], None, |ui| {
+                    ui.label("Killing the conversion may leave output files incomplete.");
+                });
                 ui.horizontal(|ui| {
                     let button = ui.button("Wait");
                     if !self.close_focused {
@@ -367,18 +393,30 @@ impl Conv {
             let mut overwrite = false;
             let mut cancel = false;
             layout::modal(ctx, egui::Id::new("overwrite conversion outputs")).show(ctx, |ui| {
-                ui.set_width(layout::modal_size(ui).x);
+                let width = pending
+                    .paths
+                    .iter()
+                    .map(|path| {
+                        text_width(
+                            ui,
+                            &mrtklib_egui_supervisor::mask::mask(&path.to_string_lossy(), &[]),
+                            egui::TextStyle::Body,
+                        )
+                    })
+                    .fold(
+                        text_width(ui, "Existing output files", egui::TextStyle::Heading),
+                        f32::max,
+                    );
+                ui.set_width(width.min(layout::modal_size(ui).x));
                 ui.heading("Existing output files");
-                egui::ScrollArea::vertical()
-                    .max_height(layout::modal_body_height(ui, None))
-                    .show(ui, |ui| {
-                        for path in &pending.paths {
-                            ui.label(mrtklib_egui_supervisor::mask::mask(
-                                &path.to_string_lossy(),
-                                &[],
-                            ));
-                        }
-                    });
+                layout::modal_body(ui, [false, true], None, |ui| {
+                    for path in &pending.paths {
+                        ui.label(mrtklib_egui_supervisor::mask::mask(
+                            &path.to_string_lossy(),
+                            &[],
+                        ));
+                    }
+                });
                 ui.horizontal(|ui| {
                     overwrite = ui.button("Overwrite").clicked();
                     cancel = ui.button("Cancel").clicked();
@@ -628,4 +666,42 @@ fn option_row(ui: &mut egui::Ui, label: &str, fields: impl FnOnce(&mut egui::Ui)
         left_label(ui, label);
         fields(ui);
     });
+}
+
+fn checkbox_width(ui: &egui::Ui, text: &str) -> f32 {
+    text_width(ui, text, egui::TextStyle::Body)
+        + ui.spacing().icon_width
+        + ui.spacing().icon_spacing
+}
+
+fn options_width(ui: &egui::Ui) -> f32 {
+    let gap = ui.spacing().item_spacing.x;
+    let fields = label_width(ui) + 3.0 * edit_width(ui, &["-0000000.0000"]) + gap * 3.0;
+    let corrections = [
+        "Iono Corr",
+        "Time Corr",
+        "Leap Sec",
+        "Phase Shift",
+        "Half Cyc Corr",
+    ]
+    .iter()
+    .map(|label| checkbox_width(ui, label))
+    .sum::<f32>()
+        + gap * 4.0;
+    let observations = text_width(ui, "Observation Types", egui::TextStyle::Body)
+        + ["C", "L", "D", "S"]
+            .iter()
+            .map(|label| checkbox_width(ui, label))
+            .sum::<f32>()
+        + text_width(ui, "Frequencies", egui::TextStyle::Body)
+        + layout::combo_width(ui, &["1", "2", "3", "4", "5"])
+        + button_size(ui, &["Mask..."]).x
+        + gap * 7.0;
+    let systems = SYSTEMS
+        .iter()
+        .map(|(label, _)| checkbox_width(ui, label))
+        .sum::<f32>()
+        + gap * (SYSTEMS.len() - 1) as f32
+        + egui::Frame::group(ui.style()).total_margin().sum().x;
+    fields.max(corrections).max(observations).max(systems)
 }

@@ -252,6 +252,23 @@ mod layout_contract {
                     assert_widget_layout(&h, h.ctx.content_rect());
                     h.run();
                     assert_widget_layout(&h, h.ctx.content_rect());
+                    if dialog != 0 {
+                        let name = [
+                            "",
+                            "conversion options",
+                            "signal mask",
+                            "close conversion",
+                            "overwrite conversion outputs",
+                        ][dialog];
+                        let rect = h.ctx.memory(|m| m.area_rect(egui::Id::new(name))).unwrap();
+                        assert!(
+                            (rect.center() - h.ctx.content_rect().center())
+                                .abs()
+                                .max_elem()
+                                <= 2.0 / h.ctx.pixels_per_point(),
+                            "{name}: {rect:?}"
+                        );
+                    }
                 }
             }
         }
@@ -379,5 +396,31 @@ mod layout_contract {
                 .content_rect()
                 .contains_rect(h.get_by_label("Convert").rect())
         );
+    }
+    #[test]
+    fn options_are_content_sized_centred_and_capped_to_the_parent() {
+        for scale in [1.0, 1.6] {
+            let fixture = Fixture::new();
+            let mut h = fixture.scaled_harness(scale, 1.5);
+            h.state_mut().options = Some(ConvertOptions::default());
+            h.run();
+            let parent = h.ctx.content_rect();
+            let dialog = h
+                .ctx
+                .memory(|m| m.area_rect(egui::Id::new("conversion options")))
+                .unwrap();
+            let tolerance = 2.0 / h.ctx.pixels_per_point();
+            assert!(
+                (dialog.center() - parent.center()).abs().max_elem() <= tolerance,
+                "{dialog:?} is not centred in {parent:?}"
+            );
+            assert!(parent.contains_rect(dialog));
+            if scale == 1.0 {
+                assert!(
+                    dialog.width()
+                        < parent.width() - h.ctx.global_style().spacing.item_spacing.x * 2.0
+                );
+            }
+        }
     }
 }

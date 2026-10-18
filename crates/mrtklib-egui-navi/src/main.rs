@@ -116,21 +116,32 @@ impl Navi {
             // The modal is drawn inside the compact navi window: bound it by the window,
             // wrap long paths and scroll them, so that the buttons always stay visible.
             layout::modal(ui.ctx(), egui::Id::new("overwrite outputs")).show(ui.ctx(), |ui| {
-                ui.set_max_width(layout::modal_size(ui).x);
+                let width = labels
+                    .iter()
+                    .map(|label| {
+                        layout::text_width(ui, label, egui::TextStyle::Body)
+                            + egui::Frame::group(ui.style()).total_margin().sum().x
+                    })
+                    .fold(
+                        layout::text_width(ui, "Existing output files", egui::TextStyle::Heading),
+                        f32::max,
+                    )
+                    .max(layout::text_width(
+                        ui,
+                        &format!("Working directory: {directory}"),
+                        egui::TextStyle::Body,
+                    ));
+                ui.set_width(width.min(layout::modal_size(ui).x));
                 ui.heading("Existing output files");
-                let buttons = layout::row_height(ui) + 2.0 * ui.spacing().item_spacing.y;
-                let list = layout::modal_size(ui).y - ui.min_rect().height() - buttons;
-                egui::ScrollArea::vertical()
-                    .max_height(list.max(0.0))
-                    .show(ui, |ui| {
-                        ui.label(format!("Working directory: {directory}"));
-                        for (row, label) in dialog.paths.iter_mut().zip(labels) {
-                            ui.group(|ui| {
-                                ui.label(label);
-                                ui.checkbox(&mut row.overwrite, "Overwrite");
-                            });
-                        }
-                    });
+                layout::modal_body(ui, [false, true], None, |ui| {
+                    ui.label(format!("Working directory: {directory}"));
+                    for (row, label) in dialog.paths.iter_mut().zip(labels) {
+                        ui.group(|ui| {
+                            ui.label(label);
+                            ui.checkbox(&mut row.overwrite, "Overwrite");
+                        });
+                    }
+                });
                 ui.horizontal(|ui| {
                     confirm = ui
                         .add_enabled(dialog.all_checked(), egui::Button::new("Start"))
@@ -223,6 +234,26 @@ mod layout_tests {
                 h.step();
                 assert_widget_layout(&h, h.ctx.content_rect());
                 h.run();
+                assert_widget_layout(&h, h.ctx.content_rect());
+                h.state_mut().controller.overwrite_dialog = Some(controller::OverwriteDialog {
+                    paths: vec![controller::OutputChoice {
+                        path: "solution.pos".into(),
+                        overwrite: false,
+                    }],
+                });
+                h.run();
+                let dialog = h
+                    .ctx
+                    .memory(|memory| memory.area_rect(egui::Id::new("overwrite outputs")))
+                    .unwrap();
+                let tolerance = 2.0 / h.ctx.pixels_per_point();
+                assert!(h.ctx.content_rect().expand(tolerance).contains_rect(dialog));
+                assert!(
+                    (dialog.center() - h.ctx.content_rect().center())
+                        .abs()
+                        .max_elem()
+                        <= tolerance
+                );
                 assert_widget_layout(&h, h.ctx.content_rect());
             }
         }
