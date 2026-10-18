@@ -42,7 +42,7 @@ fn raw_harness(controller: Controller, scale: f32, pixels: f32) -> Harness<'stat
                     styled = true;
                 }
                 app.update_logic(ui.ctx());
-                app.draw(ui);
+                app.draw(&mut layout_contract::native_ui(ui));
             },
             PlotApp::with_controller(controller),
         )
@@ -786,6 +786,94 @@ fn coordinate_button_is_hidden_when_both_llh_and_enu_fit() {
     hover_epoch(&mut h, 0);
     assert!(!h.state().epoch_text().contains("°"));
     assert!(h.query_by_label("ENU").is_some());
+}
+
+#[test]
+fn status_fit_matches_the_rendered_cursor_line_at_each_text_scale() {
+    for scale in [1.0, 1.6] {
+        let mut c = Controller::fixture(crate::reader::synthetic());
+        c.settings.plot = 1;
+        let mut h = scaled_harness(c, scale, 1.0);
+        h.set_size(egui::vec2(2400.0, INITIAL_SIZE[1]));
+        h.run();
+        hover_epoch(&mut h, 0);
+        let both = h.state().epoch_text();
+        let galley = rendered_text_shapes(&h)
+            .into_iter()
+            .find(|shape| shape.galley.text() == both)
+            .unwrap()
+            .galley
+            .clone();
+        let drawn = galley.size().x;
+        let measured = h.state().status_text_width(&both);
+        let overhead = 2400.0 - h.state().status_width;
+        assert!((drawn - measured).abs() <= 1.0 / h.ctx.pixels_per_point());
+        for extra in [2.0, -2.0] {
+            h.set_size(egui::vec2(drawn + overhead + extra, INITIAL_SIZE[1]));
+            h.run();
+            hover_epoch(&mut h, 0);
+            let current = h.state().epoch_text();
+            let clip = h
+                .output()
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(text) if text.galley.text() == current => Some(s.clip_rect),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(h.query_by_label("ENU").is_none(), drawn <= clip.width());
+            assert_eq!(h.query_by_label("ENU").is_none(), extra > 0.0);
+        }
+    }
+}
+
+#[test]
+fn off_point_fit_uses_the_drawn_coordinate_line_instead_of_an_epoch_line() {
+    for scale in [1.0, 1.6] {
+        let c = Controller::fixture(crate::reader::synthetic());
+        let mut h = scaled_harness(c, scale, 1.0);
+        h.set_size(egui::vec2(2400.0, INITIAL_SIZE[1]));
+        h.run();
+        let point = h.state().geometry.unwrap().frames[0].unwrap().center();
+        h.event(egui::Event::PointerMoved(point));
+        h.run();
+        assert!(h.state().hovered.is_none());
+        let both = h.state().epoch_text();
+        assert!(both.contains('°') && both.contains("E="));
+        let drawn = rendered_text_shapes(&h)
+            .into_iter()
+            .find(|shape| shape.galley.text() == both)
+            .unwrap()
+            .galley
+            .size()
+            .x;
+        let overhead = 2400.0 - h.state().status_width;
+        for extra in [2.0, -2.0] {
+            h.set_size(egui::vec2(drawn + overhead + extra, INITIAL_SIZE[1]));
+            h.run();
+            let point = h.state().geometry.unwrap().frames[0].unwrap().center();
+            h.event(egui::Event::PointerMoved(point));
+            h.run();
+            assert!(h.state().hovered.is_none());
+            let current = h.state().epoch_text();
+            let clip = h
+                .output()
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(text) if text.galley.text() == current => Some(s.clip_rect),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(
+                h.query_by_label("ENU").is_none(),
+                drawn <= clip.width(),
+                "scale {scale}, cursor {current}, width {}",
+                clip.width()
+            );
+        }
+    }
 }
 
 #[test]
@@ -2103,6 +2191,21 @@ fn options_layout(h: &Harness<'_, PlotApp>) -> egui::Vec2 {
     let tolerance = 1.0 / h.ctx.pixels_per_point();
     let area_id = egui::Id::new("plot options").accesskit_id();
     let nodes = h.get(By::new().predicate(|node| node.locate().0 == area_id));
+    let body = nodes.get(By::new().role(Role::ScrollView));
+    let viewport = body.rect();
+    let data = body.accesskit_node();
+    let content = egui::Rect::from_min_size(
+        viewport.min
+            - egui::vec2(
+                data.data().scroll_x().unwrap_or(0.0) as f32,
+                data.data().scroll_y().unwrap_or(0.0) as f32,
+            ),
+        viewport.size()
+            + egui::vec2(
+                data.data().scroll_x_max().unwrap_or(0.0) as f32,
+                data.data().scroll_y_max().unwrap_or(0.0) as f32,
+            ),
+    );
     let label = |text: &str| nodes.get(By::new().role(Role::Label).label(text)).rect();
     let columns = [
         vec!["Time Format", "Lat/Lon Format", "Show Statistics"],
@@ -2278,17 +2381,29 @@ fn options_layout(h: &Harness<'_, PlotApp>) -> egui::Vec2 {
         .collect();
     for (i, (role, rect)) in widgets.iter().enumerate() {
         assert!(
-            dialog.expand(tolerance).contains_rect(*rect),
+            dialog.expand(tolerance).contains_rect(*rect)
+                || content.expand(tolerance).contains_rect(*rect),
             "{role:?} {rect:?} clipped by {dialog:?}"
         );
         for (other_role, other) in &widgets[i + 1..] {
-            let overlap = rect.intersect(*other);
+            let visible = if content.expand(tolerance).contains_rect(*rect) {
+                rect.intersect(viewport)
+            } else {
+                *rect
+            };
+            let other_visible = if content.expand(tolerance).contains_rect(*other) {
+                other.intersect(viewport)
+            } else {
+                *other
+            };
+            let overlap = visible.intersect(other_visible);
             assert!(
                 overlap.width() <= tolerance || overlap.height() <= tolerance,
                 "{role:?} {rect:?} overlaps {other_role:?} {other:?}"
             );
         }
     }
+<<<<<<< HEAD
     // Only inspect shapes with the modal body's actual clip. Main-window text
     // can lie behind a tall modal and must not be attributed to that modal.
     fn check_text(shape: &egui::Shape, clip: egui::Rect, tolerance: f32) {
@@ -2313,6 +2428,19 @@ fn options_layout(h: &Harness<'_, PlotApp>) -> egui::Vec2 {
     for shape in &h.output().shapes {
         if body.expand(tolerance).contains_rect(shape.clip_rect) {
             check_text(&shape.shape, shape.clip_rect, tolerance);
+=======
+    // Actual rendered text (including disabled LLH values) also stays inside the
+    // modal's clip, rather than relying only on accessibility widget rectangles.
+    for text in rendered_text_shapes(h) {
+        if !text.galley.text().is_empty() && dialog.contains(text.pos) {
+            assert!(
+                dialog
+                    .expand(tolerance)
+                    .contains_rect(text.visual_bounding_rect().intersect(viewport)),
+                "text {:?} clipped by dialog",
+                text.galley.text()
+            );
+>>>>>>> unit/g9-layout-rule
         }
     }
     egui::vec2(label_width, field_width.unwrap())
@@ -2554,6 +2682,218 @@ mod layout_contract {
                 rect
             }
         });
+    }
+
+    #[test]
+    fn measured_main_minima_keep_every_plot_usable() {
+        for (kind, plot_name) in PLOTS.iter().enumerate() {
+            let controller = || {
+                let mut controller = two_solutions(kind);
+                controller.settings.last_file = Some("/observations/solution_one.pos".into());
+                controller.settings.last_file2 = Some("/observations/solution_two.pos".into());
+                controller
+            };
+            let mut app = PlotApp::with_controller(controller());
+            app.playback.show_track = true;
+            assert_minimum_commands(|ui| app.draw(ui));
+            for scale in [1.0, 1.6] {
+                let mut h = scaled_harness(controller(), scale, 1.5);
+                h.state_mut().playback.show_track = true;
+                assert_minimum_respected(&mut h);
+                let geometry = h.state().geometry.unwrap();
+                let line = h.ctx.global_style().text_styles[&egui::TextStyle::Body].size;
+                for frame in geometry.frames.into_iter().flatten() {
+                    assert!(h.ctx.content_rect().contains_rect(frame));
+                    assert!(frame.height() >= line * 3.0, "plot {kind}: {frame:?}");
+                }
+                let file = h.get_by_label("File").rect();
+                let options = h.get_by_label("Options").rect();
+                assert!(file.right() <= options.left());
+                assert!(options.bottom() <= h.get_by_label("Show Track").rect().top());
+                let mut toolbar = vec![
+                    h.get(
+                        egui_kittest::kittest::By::new()
+                            .role(egui::accesskit::Role::ComboBox)
+                            .value(plot_name),
+                    )
+                    .rect(),
+                ];
+                for label in [
+                    "1",
+                    "2",
+                    "1-2",
+                    "Plot1",
+                    "Plot2",
+                    "Plot3",
+                    "U",
+                    "All",
+                    "FIX",
+                    "FLOAT",
+                    "SBAS",
+                    "DGPS",
+                    "SINGLE",
+                    "PPP",
+                    "Show Grid",
+                    "Map",
+                    "Show Track",
+                    "Fix Center",
+                    "Fix Horiz",
+                    "Fix Vert",
+                    "Animate",
+                    "Fit Horizontal",
+                    "Fit Vertical",
+                    "Center Origin",
+                    "5m...",
+                ] {
+                    if let Some(node) = h.query_by_label(label) {
+                        toolbar.push(node.rect());
+                    }
+                }
+                let tolerance = 1.0 / h.ctx.pixels_per_point();
+                for pair in toolbar.windows(2) {
+                    assert!(
+                        pair[0].bottom() <= pair[1].top() + tolerance
+                            || (pair[0].right() <= pair[1].left() + tolerance
+                                && pair[0].top() < pair[1].bottom()
+                                && pair[1].top() < pair[0].bottom()),
+                        "toolbar order changed: {pair:?}"
+                    );
+                }
+                let scroll = h.get_by_label("Time Scroll").rect();
+                assert!(h.get_by_label("Show Track").rect().bottom() <= scroll.top());
+                assert!(scroll.bottom() <= geometry.canvas.top());
+                assert!(geometry.canvas.bottom() <= h.get_by_label("% Epochs").rect().top());
+            }
+        }
+    }
+
+    #[test]
+    fn options_keep_their_content_geometry_when_capped() {
+        for scale in [1.0, 1.6] {
+            let mut styled = false;
+            let mut app = PlotApp::with_controller(Controller::fixture(crate::reader::synthetic()));
+            app.options = Some(Options::default());
+            let mut h = Harness::builder()
+                .with_pixels_per_point(1.5)
+                .with_size(egui::vec2(INITIAL_SIZE[0], INITIAL_SIZE[1]) * (2.0 * scale))
+                .build_ui_state(
+                    move |ui, app: &mut PlotApp| {
+                        if !styled {
+                            mrtklib_egui_common::setup(ui.ctx());
+                            ui.ctx().all_styles_mut(|style| {
+                                for font in style.text_styles.values_mut() {
+                                    font.size *= scale;
+                                }
+                            });
+                            styled = true;
+                        }
+                        app.options_dialog(ui.ctx());
+                    },
+                    app,
+                );
+            let full = modal_layout(&h, "plot options");
+            assert_modal_contained(&h, &full);
+            assert!(full.outer.width() < h.ctx.content_rect().width());
+            assert!(full.extent.max_elem() <= 1.0 / h.ctx.pixels_per_point());
+            h.set_size(full.outer.size() * 0.75);
+            h.run();
+            let capped = modal_layout(&h, "plot options");
+            assert_modal_contained(&h, &capped);
+            assert!(capped.extent.x > 0.0 && capped.extent.y > 0.0);
+            assert_no_modal_reflow(&full, &capped, 2.0 / h.ctx.pixels_per_point());
+            h.get_by_label("Animation step").scroll_to_me();
+            h.run();
+            assert!(
+                h.ctx
+                    .content_rect()
+                    .contains_rect(h.get_by_label("Animation step").rect())
+            );
+        }
+    }
+
+    #[test]
+    fn information_stays_inside_the_parent_and_does_not_reflow() {
+        for scale in [1.0, 1.6] {
+            let mut h = scaled_harness(Controller::fixture(crate::reader::synthetic()), scale, 1.5);
+            let message = "A retained diagnostic with a path and details. ".repeat(12);
+            h.state_mut().errors = (0..30).map(|i| format!("{i}: {message}")).collect();
+            h.state_mut().info_open = true;
+            h.run();
+            let first = h.get_by_label(&format!("0: {message}")).rect();
+            let last = h.get_by_label(&format!("29: {message}")).rect();
+            let window = h
+                .get(
+                    egui_kittest::kittest::By::new()
+                        .role(egui::accesskit::Role::Window)
+                        .label("Plot information"),
+                )
+                .rect();
+            assert!(h.ctx.content_rect().contains_rect(window));
+            assert!(
+                first.height()
+                    < h.ctx.global_style().text_styles[&egui::TextStyle::Body].size * 2.0
+            );
+            assert!(first.width() > window.width() && last.bottom() > window.bottom());
+            h.get_by_label(&format!("29: {message}")).scroll_to_me();
+            h.run();
+            let last = h.get_by_label(&format!("29: {message}")).rect();
+            assert!(last.top() >= window.top() && last.bottom() <= window.bottom());
+            assert!(
+                (last.size() - first.size()).abs().max_elem()
+                    <= h.ctx.global_style().text_styles[&egui::TextStyle::Body].size
+            );
+        }
+    }
+
+    #[test]
+    fn options_are_content_sized_centred_and_scroll_when_capped() {
+        for scale in [1.0, 1.6] {
+            let mut h = scaled_harness(Controller::fixture(crate::reader::synthetic()), scale, 1.5);
+            h.state_mut().options = Some(Options::default());
+            h.run();
+            let area = || {
+                h.ctx
+                    .memory(|m| m.area_rect(egui::Id::new("plot options")))
+                    .unwrap()
+            };
+            let dialog = area();
+            let parent = h.ctx.content_rect();
+            let tolerance = 2.0 / h.ctx.pixels_per_point();
+            assert!(
+                (dialog.center() - parent.center()).abs().max_elem() <= tolerance,
+                "{dialog:?} is not centred in {parent:?}"
+            );
+            assert!(parent.contains_rect(dialog));
+            if scale == 1.0 {
+                assert!(
+                    dialog.width()
+                        < parent.width() - h.ctx.global_style().spacing.item_spacing.x * 2.0
+                );
+            }
+            h.set_size(dialog.size() * 0.75);
+            h.run();
+            let dialog = h
+                .ctx
+                .memory(|m| m.area_rect(egui::Id::new("plot options")))
+                .unwrap();
+            assert!(h.ctx.content_rect().expand(tolerance).contains_rect(dialog));
+            assert!(
+                (dialog.center() - h.ctx.content_rect().center())
+                    .abs()
+                    .max_elem()
+                    <= tolerance
+            );
+            for label in ["OK", "Cancel"] {
+                assert!(dialog.contains_rect(h.get_by_label(label).rect()));
+            }
+            h.get_by_label("Animation step").scroll_to_me();
+            h.run();
+            let field = h.get_by_label("Animation step").rect();
+            assert!(
+                h.ctx.content_rect().contains_rect(field),
+                "scrolling did not reveal {field:?}"
+            );
+        }
     }
 
     #[test]

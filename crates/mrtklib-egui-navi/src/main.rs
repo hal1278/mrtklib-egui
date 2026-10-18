@@ -55,11 +55,15 @@ impl Navi {
     fn draw(&mut self, ui: &mut egui::Ui) {
         let view = self.controller.view();
         egui::CentralPanel::default().show(ui, |ui| {
+            let top = ui.cursor().top();
             for time in &view.times {
-                ui.label(
-                    RichText::new(time)
-                        .monospace()
-                        .color(color(view.time_color)),
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(time)
+                            .monospace()
+                            .color(color(view.time_color)),
+                    )
+                    .extend(),
                 );
             }
             ui.separator();
@@ -73,7 +77,7 @@ impl Navi {
                 ui.label(RichText::new(&view.solution).color(color(view.solution_color)));
             });
             position_rows(ui, &view.rows);
-            ui.monospace(&view.quality);
+            ui.add(egui::Label::new(RichText::new(&view.quality).monospace()).extend());
             ui.separator();
             ui.horizontal(|ui| {
                 if ui
@@ -94,10 +98,24 @@ impl Navi {
                 }
             });
             ui.separator();
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.label(&view.status);
-            });
+            // The fixed display and action rows plus three status lines remain usable.
+            layout::minimum_window_size(
+                ui,
+                egui::vec2(
+                    main_width(ui, &view),
+                    ui.cursor().top() - top + ui.text_style_height(&egui::TextStyle::Body) * 3.0,
+                ) + egui::Frame::central_panel(ui.style()).total_margin().sum(),
+            );
+            egui::ScrollArea::both()
+                .min_scrolled_width(0.0)
+                .show(ui, |ui| {
+                    ui.add(egui::Label::new(&view.status).extend());
+                });
         });
+        self.overwrite_dialog(ui.ctx());
+    }
+
+    fn overwrite_dialog(&mut self, ctx: &egui::Context) {
         let directory = self.controller.working_directory();
         let labels: Vec<_> =
             self.controller
@@ -114,23 +132,34 @@ impl Navi {
         let mut cancel = false;
         if let Some(dialog) = &mut self.controller.overwrite_dialog {
             // The modal is drawn inside the compact navi window: bound it by the window,
-            // wrap long paths and scroll them, so that the buttons always stay visible.
-            layout::modal(ui.ctx(), egui::Id::new("overwrite outputs")).show(ui.ctx(), |ui| {
-                ui.set_max_width(layout::modal_size(ui).x);
+            // scroll long paths on both axes, so the layout and buttons stay in place.
+            layout::modal(ctx, egui::Id::new("overwrite outputs")).show(ctx, |ui| {
+                let width = labels
+                    .iter()
+                    .map(|label| {
+                        layout::text_width(ui, label, egui::TextStyle::Body)
+                            + egui::Frame::group(ui.style()).total_margin().sum().x
+                    })
+                    .fold(
+                        layout::text_width(ui, "Existing output files", egui::TextStyle::Heading),
+                        f32::max,
+                    )
+                    .max(layout::text_width(
+                        ui,
+                        &format!("Working directory: {directory}"),
+                        egui::TextStyle::Body,
+                    ));
+                ui.set_width(width.min(layout::modal_size(ui).x));
                 ui.heading("Existing output files");
-                let buttons = layout::row_height(ui) + 2.0 * ui.spacing().item_spacing.y;
-                let list = layout::modal_size(ui).y - ui.min_rect().height() - buttons;
-                egui::ScrollArea::vertical()
-                    .max_height(list.max(0.0))
-                    .show(ui, |ui| {
-                        ui.label(format!("Working directory: {directory}"));
-                        for (row, label) in dialog.paths.iter_mut().zip(labels) {
-                            ui.group(|ui| {
-                                ui.label(label);
-                                ui.checkbox(&mut row.overwrite, "Overwrite");
-                            });
-                        }
-                    });
+                layout::modal_body(ui, width, |ui| {
+                    ui.label(format!("Working directory: {directory}"));
+                    for (row, label) in dialog.paths.iter_mut().zip(labels) {
+                        ui.group(|ui| {
+                            ui.label(label);
+                            ui.checkbox(&mut row.overwrite, "Overwrite");
+                        });
+                    }
+                });
                 ui.horizontal(|ui| {
                     confirm = ui
                         .add_enabled(dialog.all_checked(), egui::Button::new("Start"))
@@ -145,6 +174,46 @@ impl Navi {
             self.controller.confirm_overwrite();
         }
     }
+}
+
+fn main_width(ui: &egui::Ui, view: &view::View) -> f32 {
+    let label = view
+        .rows
+        .iter()
+        .map(|(label, _)| layout::text_width(ui, label, egui::TextStyle::Body))
+        .fold(0.0, f32::max);
+    let value = view
+        .rows
+        .iter()
+        .map(|(_, value)| layout::text_width(ui, value, egui::TextStyle::Monospace))
+        .fold(0.0, f32::max);
+    let positions = label + ui.spacing().item_spacing.x + value;
+    let solution = layout::row_width(
+        ui,
+        &[
+            ui.text_style_height(&egui::TextStyle::Body) * 0.75,
+            layout::text_width(ui, &view.solution_label, egui::TextStyle::Body),
+            layout::text_width(ui, &view.solution, egui::TextStyle::Body),
+        ],
+    );
+    let actions = layout::row_width(
+        ui,
+        &[
+            layout::button_size(ui, &["Start", "Stop"]).x,
+            layout::button_size(ui, &[&view.options_label]).x,
+            layout::button_size(ui, &[&view.exit_label]).x,
+        ],
+    );
+    view.times
+        .iter()
+        .map(|time| layout::text_width(ui, time, egui::TextStyle::Monospace))
+        .chain([
+            positions,
+            solution,
+            actions,
+            layout::text_width(ui, &view.quality, egui::TextStyle::Monospace),
+        ])
+        .fold(0.0, f32::max)
 }
 
 fn position_rows(ui: &mut egui::Ui, rows: &[(String, String); 4]) -> [(egui::Rect, egui::Rect); 4] {
@@ -196,6 +265,109 @@ mod layout_tests {
     use super::*;
     include!("../../mrtklib-egui-common/src/layout_test_support.rs");
     #[test]
+    fn measured_main_minimum_is_published_and_enforced() {
+        let mut app = Navi {
+            controller: Controller::for_ui_tests(),
+        };
+        assert_minimum_commands(|ui| app.draw(ui));
+        for scale in [1.0, 1.6] {
+            let mut styled = false;
+            let mut h = egui_kittest::Harness::builder()
+                .with_pixels_per_point(1.5)
+                .build_ui_state(
+                    move |ui, app: &mut Navi| {
+                        if !styled {
+                            mrtklib_egui_common::setup(ui.ctx());
+                            ui.ctx().all_styles_mut(|style| {
+                                for font in style.text_styles.values_mut() {
+                                    font.size *= scale;
+                                }
+                            });
+                            styled = true;
+                        }
+                        app.draw(&mut native_ui(ui));
+                    },
+                    Navi {
+                        controller: Controller::for_ui_tests(),
+                    },
+                );
+            assert_minimum_respected(&mut h);
+            let start = h.get_by_label("Start").rect();
+            let options = h.get_by_label("Options...").rect();
+            let exit = h.get_by_label("Exit").rect();
+            assert!(start.right() <= options.left() && options.right() <= exit.left());
+            assert!(start.center().y == exit.center().y);
+            let view = h.state().controller.view();
+            let rows = [
+                &*view.times[0],
+                &*view.times[1],
+                &*view.solution_label,
+                "Lat:",
+                "Lon:",
+                "He:",
+                "σ",
+                &*view.quality,
+                "Start",
+                &*view.status,
+            ]
+            .map(|label| h.get_by_label(label).rect());
+            assert!(
+                rows.windows(2)
+                    .all(|pair| pair[0].bottom() <= pair[1].top())
+            );
+        }
+    }
+
+    #[test]
+    fn overwrite_dialog_scrolls_paths_without_reflow() {
+        for scale in [1.0, 1.6] {
+            let mut styled = false;
+            let mut app = Navi {
+                controller: Controller::for_ui_tests(),
+            };
+            app.controller.overwrite_dialog = Some(controller::OverwriteDialog {
+                paths: (0..12)
+                    .map(|i| controller::OutputChoice {
+                        path: format!("/output/receiver_observation_solution_{i}.pos"),
+                        overwrite: false,
+                    })
+                    .collect(),
+            });
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(INITIAL_SIZE[0], INITIAL_SIZE[1]) * (3.0 * scale))
+                .with_pixels_per_point(1.5)
+                .build_ui_state(
+                    move |ui, app: &mut Navi| {
+                        if !styled {
+                            mrtklib_egui_common::setup(ui.ctx());
+                            ui.ctx().all_styles_mut(|style| {
+                                for font in style.text_styles.values_mut() {
+                                    font.size *= scale;
+                                }
+                            });
+                            styled = true;
+                        }
+                        app.overwrite_dialog(ui.ctx());
+                    },
+                    app,
+                );
+            h.run();
+            let full = modal_layout(&h, "overwrite outputs");
+            assert_modal_contained(&h, &full);
+            assert!(full.outer.width() < h.ctx.content_rect().width());
+            h.set_size(full.outer.size() * 0.75);
+            h.run();
+            let capped = modal_layout(&h, "overwrite outputs");
+            assert_modal_contained(&h, &capped);
+            assert!(capped.extent.x > 0.0 && capped.extent.y > 0.0);
+            assert_no_modal_reflow(&full, &capped, 2.0 / h.ctx.pixels_per_point());
+            for label in ["Start", "Cancel"] {
+                assert!(capped.outer.contains_rect(h.get_by_label(label).rect()));
+            }
+        }
+    }
+
+    #[test]
     fn window_layout_at_text_and_pixel_scales() {
         for scale in [1.0, 1.6] {
             for pixels in [1.0, 1.5] {
@@ -214,7 +386,7 @@ mod layout_tests {
                                 });
                                 styled = true;
                             }
-                            app.draw(ui);
+                            app.draw(&mut native_ui(ui));
                         },
                         Navi {
                             controller: Controller::for_ui_tests(),
@@ -223,6 +395,26 @@ mod layout_tests {
                 h.step();
                 assert_widget_layout(&h, h.ctx.content_rect());
                 h.run();
+                assert_widget_layout(&h, h.ctx.content_rect());
+                h.state_mut().controller.overwrite_dialog = Some(controller::OverwriteDialog {
+                    paths: vec![controller::OutputChoice {
+                        path: "solution.pos".into(),
+                        overwrite: false,
+                    }],
+                });
+                h.run();
+                let dialog = h
+                    .ctx
+                    .memory(|memory| memory.area_rect(egui::Id::new("overwrite outputs")))
+                    .unwrap();
+                let tolerance = 2.0 / h.ctx.pixels_per_point();
+                assert!(h.ctx.content_rect().expand(tolerance).contains_rect(dialog));
+                assert!(
+                    (dialog.center() - h.ctx.content_rect().center())
+                        .abs()
+                        .max_elem()
+                        <= tolerance
+                );
                 assert_widget_layout(&h, h.ctx.content_rect());
             }
         }

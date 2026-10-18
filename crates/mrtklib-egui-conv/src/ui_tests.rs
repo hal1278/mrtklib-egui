@@ -26,6 +26,9 @@ impl Fixture {
         h
     }
     fn raw_harness(&self, scale: f32, pixels: f32) -> Harness<'static, Conv> {
+        self.build_harness(scale, pixels, false)
+    }
+    fn build_harness(&self, scale: f32, pixels: f32, dialogs_only: bool) -> Harness<'static, Conv> {
         let settings = Settings {
             input: self
                 .directory
@@ -53,7 +56,11 @@ impl Fixture {
                         styled = true;
                     }
                     app.update_logic(ui.ctx());
-                    app.draw(ui);
+                    if dialogs_only {
+                        app.dialogs(ui.ctx());
+                    } else {
+                        app.draw(&mut layout_contract::native_ui(ui));
+                    }
                 },
                 app,
             )
@@ -252,6 +259,23 @@ mod layout_contract {
                     assert_widget_layout(&h, h.ctx.content_rect());
                     h.run();
                     assert_widget_layout(&h, h.ctx.content_rect());
+                    if dialog != 0 {
+                        let name = [
+                            "",
+                            "conversion options",
+                            "signal mask",
+                            "close conversion",
+                            "overwrite conversion outputs",
+                        ][dialog];
+                        let rect = h.ctx.memory(|m| m.area_rect(egui::Id::new(name))).unwrap();
+                        assert!(
+                            (rect.center() - h.ctx.content_rect().center())
+                                .abs()
+                                .max_elem()
+                                <= 2.0 / h.ctx.pixels_per_point(),
+                            "{name}: {rect:?}"
+                        );
+                    }
                 }
             }
         }
@@ -324,7 +348,7 @@ mod layout_contract {
     }
 
     #[test]
-    fn wrapped_validation_error_leaves_ok_and_cancel_visible() {
+    fn validation_error_scrolls_without_reflow_and_leaves_actions_visible() {
         use egui_kittest::kittest::By;
         let fixture = Fixture::new();
         let mut h = fixture.scaled_harness(1.6, 1.5);
@@ -342,11 +366,12 @@ mod layout_contract {
                 .rect();
             assert!(
                 error.height()
-                    > h.ctx.global_style().text_styles[&egui::TextStyle::Body].size * 2.0
+                    < h.ctx.global_style().text_styles[&egui::TextStyle::Body].size * 2.0
             );
+            let body = modal_layout(&h, "conversion options");
+            assert!(body.extent.x > 0.0);
             for label in ["OK", "Cancel"] {
                 let button = h.get_by_label(label).rect();
-                assert!(error.bottom() <= button.top());
                 assert!(h.ctx.content_rect().contains_rect(button));
             }
         }
@@ -379,5 +404,179 @@ mod layout_contract {
                 .content_rect()
                 .contains_rect(h.get_by_label("Convert").rect())
         );
+    }
+    #[test]
+    fn options_are_content_sized_centred_and_capped_to_the_parent() {
+        for scale in [1.0, 1.6] {
+            let fixture = Fixture::new();
+            let mut h = fixture.scaled_harness(scale, 1.5);
+            h.state_mut().options = Some(ConvertOptions::default());
+            h.run();
+            let parent = h.ctx.content_rect();
+            let dialog = h
+                .ctx
+                .memory(|m| m.area_rect(egui::Id::new("conversion options")))
+                .unwrap();
+            let tolerance = 2.0 / h.ctx.pixels_per_point();
+            assert!(
+                (dialog.center() - parent.center()).abs().max_elem() <= tolerance,
+                "{dialog:?} is not centred in {parent:?}"
+            );
+            assert!(parent.contains_rect(dialog));
+            if scale == 1.0 {
+                assert!(
+                    dialog.width()
+                        < parent.width() - h.ctx.global_style().spacing.item_spacing.x * 2.0
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dialogs_keep_their_content_geometry_when_capped() {
+        for scale in [1.0, 1.6] {
+            for dialog in 0..4 {
+                let fixture = Fixture::new();
+                let mut h = fixture.build_harness(scale, 1.5, true);
+                match dialog {
+                    0 => h.state_mut().options = Some(ConvertOptions::default()),
+                    1 => h.state_mut().mask = Some(SignalMask::default()),
+                    2 => h.state_mut().controller.close_dialog = true,
+                    3 => {
+                        std::fs::write(fixture.directory.join("receiver_20080526.obs"), b"exists")
+                            .unwrap();
+                        h.state_mut().controller.convert();
+                    }
+                    _ => unreachable!(),
+                }
+                let name = [
+                    "conversion options",
+                    "signal mask",
+                    "close conversion",
+                    "overwrite conversion outputs",
+                ][dialog];
+                h.set_size(egui::vec2(INITIAL_SIZE[0], INITIAL_SIZE[1]) * (3.0 * scale));
+                h.run();
+                let full = modal_layout(&h, name);
+                assert_modal_contained(&h, &full);
+                assert!(full.outer.width() < h.ctx.content_rect().width());
+                assert!(
+                    full.extent.max_elem() <= 1.0 / h.ctx.pixels_per_point(),
+                    "{name} at {scale}: extent {:?}, viewport {:?}",
+                    full.extent,
+                    full.viewport
+                );
+                let mut small = full.outer.size() * 0.75;
+                // The parent must still fit the heading and footer themselves.
+                // Short confirmations have only a single line of scrollable body.
+                small.y = small.y.max(
+                    full.outer.height() - full.viewport.height()
+                        + h.ctx.global_style().spacing.item_spacing.y * 2.0
+                        + full.viewport.height() * 0.25,
+                );
+                h.set_size(small);
+                h.run();
+                let capped = modal_layout(&h, name);
+                assert_modal_contained(&h, &capped);
+                assert!(
+                    capped.extent.x > 0.0 && capped.extent.y > 0.0,
+                    "{name} must scroll on both axes"
+                );
+                assert_no_modal_reflow(&full, &capped, 2.0 / h.ctx.pixels_per_point());
+                let target = [
+                    "FCN...",
+                    "9X",
+                    "Killing the conversion may leave output files incomplete.",
+                    "",
+                ][dialog];
+                if dialog < 2 {
+                    // Reveal a control at the right/bottom of the logical form.
+                    h.get_by_label(target).scroll_to_me();
+                    h.run();
+                    assert!(
+                        h.ctx
+                            .content_rect()
+                            .contains_rect(h.get_by_label(target).rect())
+                    );
+                }
+                let footer = if dialog == 2 {
+                    "Wait"
+                } else if dialog == 3 {
+                    "Overwrite"
+                } else {
+                    "OK"
+                };
+                assert!(capped.outer.contains_rect(h.get_by_label(footer).rect()));
+            }
+        }
+    }
+
+    #[test]
+    fn measured_main_minimum_is_published_and_enforced() {
+        let fixture = Fixture::new();
+        let settings = Settings {
+            input: fixture
+                .directory
+                .join("receiver.ubx")
+                .to_string_lossy()
+                .into(),
+            ..Default::default()
+        };
+        let mut app = Conv::with_controller(Controller::for_ui_tests(
+            settings,
+            fixture.directory.clone(),
+        ));
+        assert_minimum_commands(|ui| app.draw(ui));
+        for scale in [1.0, 1.6] {
+            let mut h = fixture.scaled_harness(scale, 1.5);
+            assert_minimum_respected(&mut h);
+            let start = h.get_by_label("Time Start (GPST)").rect();
+            let end = h.get_by_label("Time End (GPST)").rect();
+            assert!(start.right() <= end.left() && start.center().y == end.center().y);
+            let rows = [
+                "Time Start (GPST)",
+                "Interval",
+                "RTCM, RCV RAW or RINEX OBS",
+                "Format",
+                "Output Directory",
+                "RINEX OBS/NAV/GNAV/HNAV/QNAV/LNAV/CNAV/INAV and SBS",
+                "OBS",
+                "NAV",
+                "GNAV",
+                "HNAV",
+                "QNAV",
+                "LNAV",
+                "CNAV",
+                "INAV",
+                "SBS",
+                "Convert",
+            ]
+            .map(|label| h.get_by_label(label).rect());
+            assert!(
+                rows.windows(2)
+                    .all(|pair| pair[0].bottom() <= pair[1].top())
+            );
+            let bottom = h.get_by_label("SBS").rect();
+            let actions: Vec<_> = [
+                "Convert",
+                "Abort",
+                "Options...",
+                "Plot...",
+                "Process...",
+                "Exit",
+            ]
+            .map(|label| h.get_by_label(label).rect())
+            .into();
+            assert!(bottom.bottom() <= actions[0].top());
+            assert!(
+                actions
+                    .windows(2)
+                    .all(|pair| pair[0].right() <= pair[1].left()
+                        && pair[0].center().y == pair[1].center().y)
+            );
+            assert!(
+                actions[0].bottom() <= h.get_by_label(h.state().controller.preview()).rect().top()
+            );
+        }
     }
 }

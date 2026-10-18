@@ -63,9 +63,19 @@ Fixed widget dimensions break when the font, text size, language or display scal
 A control that must keep its size while its label changes, such as U/Height or % Epochs/% Interval, reserves the measured width of its widest possible text with style padding.
 Measurements are recomputed before layout on every pass, including the first frame and the first frame after a text-size change.
 Dialog margins and scrolling budgets use the parent viewport, frame margins, measured heading/footer heights and shared spacing.
-Modals are anchored to the parent's top left with a style-derived inset instead of being centred.
-This keeps their starting position independent of an old cached area size, which could push growing contents outside the viewport on a text-size change.
-Toolbars keep their compact reference layout at the default style and wrap controls when their measured contents need more width.
+Modals use measured content sizes and are centred on the parent window.
+Their outer bounds are capped to the parent with a shared-style inset only when the content needs more space.
+Dialog bodies retain their measured row and column geometry at every parent size; controls, paths, explanatory text and validation messages do not wrap or reflow.
+The body scrolls on both axes when capped, including its validation message, while the heading and action buttons remain visible.
+This follows RTKPLOT and RTKCONV: reducing the parent must not rearrange their fixed dialog forms.
+The centred area is repainted until its measured content size and placement settle; while it grows, its viewport budget also respects the current distance to the parent's far edges.
+Plot's main toolbar keeps its compact reference layout at the default style and wraps controls when its measured contents need more width.
+Other main rows and dialog rows do not wrap; long display text scrolls or truncates as specified in each contract below.
+Every application measures its native minimum inner size after fonts are set, publishes it with `ViewportCommand::MinInnerSize` on the first drawing pass, and republishes when the measurement, text styles or pixels per point change.
+An undersized viewport also receives `InnerSize` to grow to that minimum, including after a text-size increase.
+Measurements use logical points rounded up to physical pixels; a one-pixel resize tolerance prevents repeated requests for backend rounding differences.
+The minimum fits the non-wrapping main rows and retains a style-derived central area, so resizing cannot hide essential controls.
+Dialog content does not increase the main window minimum: an oversized dialog scrolls within the parent instead.
 Custom toolbar glyphs use proportions of the allocated button rectangle, and status indicators use text height.
 These sizing rules preserve the RTKCONV and RTKPLOT control grouping, order, alignment and behaviours specified below.
 Plot data units, user-selected mark and plot-text sizes, navigation sensitivities and the reference grid's raster pattern are rendering or interaction semantics rather than widget layout dimensions.
@@ -73,8 +83,14 @@ Plot data units, user-selected mark and plot-text sizes, navigation sensitivitie
 The numeric factors in layout calculations count style-derived components or specify proportions; they are not absolute lengths.
 In `common::layout`, multiplication by two adds padding or an inset at both opposing edges.
 Combo height counts one measured interaction row and one shared gap per choice.
-The modal body budget subtracts the actual heading already drawn, one measured footer row, the validation error's measured wrapped height at the available width, and two gaps for heading/body/footer or three when an error separates the body and footer.
-An absent error reserves no error line.
+The modal body budget subtracts the actual heading already drawn, one measured footer row and the two gaps between heading, body and footer.
+Validation is the last line of the scrolling body, with no reserved empty line when no error exists.
+Main-window minimum factors count text lines, visible panels, padding edges and gaps, rather than imposing pixel dimensions.
+Conv retains its form and action row plus a message line, four log lines and a command-preview line.
+Navi retains its display and actions plus three status lines.
+Plot retains three Body lines inside each active plot panel and enough width for a measured timestamp and numeric-axis label.
+For time plots, the axis budget adds a Body line for ticks, a Body line for the axis title, egui_plot's quarter-line gap between them, and two shared gaps; the 2.25 factor is this count of font heights, not a point size.
+Its minimum height budgets toolbar wrapping at the minimum width; this makes the native rectangular minimum usable at every allowed width.
 Conv's Station ID and Time Tolerance use measured typical text (`0000` and `0.005`), capped by the parent width after reserving the measured sibling controls and their gaps; long edits scroll within these fields.
 Navi measures every position label and monospace value before drawing and groups each pair in a single Grid cell, so previous-pass column widths cannot place a value over its label.
 
@@ -86,6 +102,108 @@ The half-size, sign and reflection factors only centre, rotate or mirror these s
 The visual bounds of every glyph, including its stroke, must stay inside its button.
 Plot's axis-label spacing of three Small-style line heights leaves room between neighbouring labels as the font grows.
 These ratios specify relative shape and text density, rather than pixel lengths.
+
+## Window layout contracts
+
+These contracts apply at the default style and after font, text-size or display-scale changes.
+The native main windows are resizable and start at their application `INITIAL_SIZE`; their measured minima govern later resizing and can grow an initial viewport that is too small for its font.
+Modals are centred, non-movable and non-resizable; they size to their measured content, cap to the parent with shared frame margins and a spacing inset, and scroll their body on both axes without reflow.
+Their heading and action row stay outside the scroller.
+The native file and directory choosers are OS windows owned by `rfd`, rather than egui dialogs with an application-defined layout.
+Menus and anchored popups remain attached to their invoking control and close through egui's normal menu interaction.
+
+### Conv main window
+
+The minimum width fits the two time groups, interval/unit row, input/format row, directory row, output rows, complete action row and their labels; path edits retain a style interaction width and scroll their entered text.
+The minimum height fits the non-wrapping form and actions plus the measured message, log and command-preview budget described above.
+From top to bottom the form is Start/End GPST (each checkbox above date and clock), Interval/Unit, a separator, the input caption and input/browse/Format row, Output Directory, the output caption, then OBS/NAV/GNAV/HNAV/QNAV/LNAV/CNAV/INAV/SBS rows with aligned switches and right-hand browse buttons.
+A separator and Convert, Abort, Options, Plot, Process, Exit follow in one horizontal row in that order.
+Form and actions share a vertical scrolling flow; below them are the truncated message with full hover text, a separately scrolling log, and a horizontally scrolling command preview.
+The log keeps each supplied line and can scroll on both axes; none of these rows reflows.
+
+### Conv Options
+
+The centred modal's measured width fits its aligned label/edit columns and its widest complete checkbox/control row at the default style.
+Its body has RINEX Version and Station ID/RINEX2 Name first, then header/comment/marker/receiver/antenna/XYZ/delta fields, the correction row and explanation, Observation Types/Frequencies/Mask, Satellite Systems, Excluded Satellites, Receiver Options, and Time Tolerance/Debug/FCN, in that order.
+Each checkbox/control group remains one row; three-field header rows keep their measured field widths even when the parent becomes smaller.
+Validation follows these rows inside the same non-wrapping, horizontally and vertically scrolling body.
+The heading is Options; OK then Cancel stay in the footer.
+
+### Conv Signal Mask
+
+The centred modal measures the widest complete code row, with group-frame margins, to choose its content width.
+Its body contains GPS, GLONASS, Galileo, QZSS, SBAS, BDS and NavIC in order, each as a group heading above one non-wrapping row of codes in MRTKLIB order.
+A smaller parent reveals scrollbars without moving codes to another row or changing group heights.
+Validation follows the groups in the body; Set All, Unset All, OK and Cancel stay in that order in the footer below the Signal Mask heading.
+
+### Conv overwrite confirmation
+
+The centred modal sizes to its measured Existing output files heading and masked absolute paths, capped to the parent.
+Paths remain one line each, in their prepared, deduplicated order, in the body that scrolls on both axes.
+Overwrite then Cancel remain in the footer; the list does not wrap to make them fit.
+
+### Conv close confirmation
+
+The centred modal sizes to its measured Conversion is running heading, incomplete-files warning and action row, capped to the parent.
+The warning remains one line in the scrolling body.
+Wait then Kill and close remain below it, with Wait focused on opening.
+
+### Navi main window
+
+The minimum width fits the measured current time strings, indicator/solution row, grouped position label/value cells, quality line and Start-or-Stop/Options/Exit row.
+The minimum height keeps those rows and three Body-style status lines visible, with shared panel margins and spacing.
+From top to bottom the window has GPST and UTC, a separator, the status square and solution, Lat/Lon/He/σ, quality, a separator, the action row, a separator, and status text.
+Start/Stop reserves the widest label; position labels are aligned and paired with independently measured monospace values before drawing.
+The display and action rows do not reflow; the remaining status area preserves its lines and scrolls on both axes.
+
+### Navi overwrite confirmation
+
+The centred modal measures its Existing output files heading, Working directory line and framed path rows for its content width, capped to the parent.
+The body has the working directory followed by each server-ordered path above its Overwrite checkbox; paths and directory remain unwrapped and scroll on both axes.
+Start then Cancel stay in the footer, with Start enabled only after every listed checkbox is checked.
+
+### Plot Gnd Trk window
+
+The native minimum fits the File/Options/path/rate row, the widest individual toolbar control, the fixed status-control column and a style interaction width for status text, while leaving the measured minimum plot canvas described above.
+Each loaded path gets an equal-width cell that retains its slot prefix, an elision mark and its measured rate button; full text remains available through horizontal scrolling and hover.
+From top to bottom are the menu/path row, the wrapping toolbar, the optional epoch scrollbar, the horizontally scrolling origin line and ground-track canvas, then the fixed bottom status panel.
+Toolbar order is plot type, Data 1/2/1-2, All and present qualities, Show Grid/Map, Show Track and applicable fix/animation controls, Fit Horizontal/Vertical, Center Origin and its range button.
+The toolbar alone wraps into additional rows, preserving that order; its panel reserves the measured height before the canvas is drawn.
+The status panel has dataset summaries in slot order above cursor text in a horizontally scrolling text column, with the percentage switch above LLH/ENU and information controls in a separate fixed-width column to its right.
+Grid, statistics and attribution retain their specified style-derived insets and clipping.
+
+### Plot Position window
+
+This mode shares Gnd Trk's main-window measurement rule and menu/toolbar/scrollbar/status ordering, with one measured canvas minimum per enabled component.
+Plot1/Plot2/Plot3 and the stable-width U/Height button follow the data buttons; quality, playback, fit and origin controls retain their toolbar order.
+The centre has the non-wrapping origin line followed by enabled East, North and Up-or-Height panels in that order, sharing time bounds.
+Only the toolbar wraps; origin and status text scroll horizontally, and neither the plot panels nor the status-control column reflows.
+
+### Plot NSat window
+
+This mode shares the Position layout and measured per-panel minimum, with enabled NSat, Age and AR ratio panels in that order and no origin line.
+The toolbar keeps Plot1/Plot2/Plot3, omits U/Height and Fit Vertical, and leaves Center Origin and its range control disabled as specified by RTKPLOT.
+Only the toolbar wraps; the status text scrolls horizontally, with the same fixed control column and no LLH/ENU control.
+
+### Plot Options
+
+The centred content-sized modal preserves its three measured label/field columns, shared Lat/Lon/Hgt row and full-block Map section in the order specified in the Options mapping below.
+It measures all labels, choices and numeric text before drawing, so its internal cells do not depend on the parent's width or a previous Grid pass.
+The body keeps that geometry and scrolls on both axes when capped; validation is its last non-wrapping line.
+Options stays above the body, with OK then Cancel below it.
+
+### Plot information window
+
+This is a non-modal floating window with a title bar, collapse and close controls; egui chooses its first free position and remembers later moves and resizes.
+Its initial width is half the parent subject to its measured title/control-row minimum and parent cap; its bounds are constrained to the parent with a shared spacing inset.
+The minimum includes the Heading-height collapse and close cells, the title, their four shared gaps, a Body content line and the title/body frame margins.
+It retains diagnostics in their existing item order, one unwrapped line per item (or No information or errors), with horizontal and vertical scrolling inside the resizable body.
+Closing or collapsing the window keeps diagnostics and the main status indicator; reopening uses the remembered geometry rather than centring it as a modal.
+
+### Post main window
+
+The skeleton's measured minimum fits its unwrapped `RTKPOST equivalent: not implemented yet.` label, a shared gap and Exit below it, with central-panel margins.
+The label and Exit stay at the top left of the resizable native viewport in that order and do not wrap or reflow.
 
 ## Relationship to MRTKLIB
 
@@ -222,7 +340,7 @@ Events missed while disconnected cannot be recovered; to record solutions, use t
   If a synchronization replaces the model before settlement, the Start outcome becomes unknown and the operation ends without a dialog; later events cannot settle it, and Start can be tried again.
   A synchronization after settlement preserves the known outcome.
   The dialog lists the refused paths in server order, with the working directory and an `Overwrite` checkbox for each path.
-  It stays within the compact window: long paths wrap, the working directory and the paths scroll, and the buttons stay visible.
+  It stays within the compact window: the working directory and paths keep their line layout and scroll on both axes, and the buttons stay visible.
   Start is enabled only when every checkbox is checked, and retries with every consent accumulated during this operation, unchanged for the server's byte comparison.
   A later refusal lists its new paths and retains earlier consents; Cancel ends the operation.
   Each row owns its per-path choice so other choices can be added later.
@@ -491,7 +609,10 @@ References prefixed `rtktrace/` use the `hal1278/rtktrace` repository at commit 
   Otherwise it reports coordinates under the pointer: E/N on Gnd Trk, plus the pointer's latitude and longitude about the origin for absolute non-difference data under the same LLH/ENU rule (`plotinfo.cpp:376–393`), or time and the hovered panel's value on time plots.
   Outside the plots the cursor line is empty.
   Absolute Gnd Trk/Position epochs show both LLH and ENU when the measured status font width permits; otherwise the LLH/ENU button chooses one (default ENU), following RTKPLOT’s cursor-text switch (`plotmain.cpp:1299–1302`); when both fit, the button is hidden.
-  A hovered epoch decides; the decision is kept while the pointer leaves it, so the button stays reachable, and is otherwise made on the selected or first epoch after a width or sample change; the fit test measures the text column, whose width the button column does not change, so the button does not flicker at the threshold.
+  A hovered epoch or a ground-track pointer coordinate line decides using the exact line that is drawn.
+  The decision is kept while the pointer leaves the plot, so the button stays reachable, and is otherwise made on the selected or first epoch after a width or sample change.
+  The fit test measures the text column, whose width the button column does not change, so the button does not flicker at the threshold.
+  An off-point coordinate line does not use a representative epoch's longer timestamp/height text for this decision.
   Relative ENU and difference epochs show ENU because they have no absolute LLH; difference Height mode also appends the plotted `dH`.
   Cursor quality is `Q=n`, without a quality name.
 - Malformed-line counts, reader warnings (including geodetic-height and UTC/JST notes), per-slot file errors, settings errors and other diagnostics appear in Plot information.
@@ -563,7 +684,8 @@ References prefixed `rtktrace/` use the `hal1278/rtktrace` repository at commit 
   All three Grids share the resulting uniform label-cell width and uniform field-cell width.
   Each label/field pair occupies one explicitly sized Grid cell, with the Grid's minimum column width set to that measured row width, so egui's cached column advances cannot position fields over labels.
   Measurements are recomputed directly on every pass, without cached widths or a measurement/discard cycle; opening the dialog and changing text size therefore use the current geometry on their first frame.
-  The layout grows with font size and label/choice text rather than enforcing a pixel-width limit.
+  The logical content grows with font size and label/choice text rather than enforcing a pixel-width limit.
+  The centred dialog caps its visible body to the parent window with style margins and scrolls that content when needed.
   Each Map input occupies the full measured width of the three-column block, with its label above it.
   The column assignment, row order and rough proportions follow `plotopt.dfm` (label/field Left 12/102, 193/283, 373/467); those pixel coordinates are reference information only and are never literal layout dimensions.
   Omitted options leave no placeholder rows.
@@ -878,8 +1000,16 @@ Structural layout tests inspect accessibility widget rectangles for Conv main, O
 They check overlap and containment in the updates returned by `step()` and after `run()`, with default and 1.6× text styles and 1.0/1.5 pixels per point.
 Harness construction renders and settles before returning, and an update can include multiple drawing passes, so these accessibility checks do not establish initial-pass coverage.
 Separate callback-level assertions inspect icon glyph bounds and Navi's position label/value rectangles on every drawing pass, including the initial draw and the first pass after text-size changes.
-Conv regression tests cover long Station ID/Time Tolerance contents, wrapped validation messages with visible OK/Cancel buttons, and the form/action row order with taller font metrics.
+Conv regression tests cover long Station ID/Time Tolerance contents, non-wrapping validation messages in the scrolling body with visible OK/Cancel buttons, and the form/action row order with taller font metrics.
 Grid tests count visible dotted geometry under the plot's clip rectangle; dotted quads may straddle fractional frame edges, so requiring every vertex to be inside the frame would depend on font-driven geometry.
+Dialog tests check content sizing, centring and containment at both text scales, including body scrolling after the viewport is capped.
+They compare every body label/control's logical position and size before and after capping, so a scrollbar cannot hide a reflow regression.
+Minimum-size tests inspect commands produced by the initial drawing callback and immediately after text-size and pixels-per-point changes, then render each main window at its enforced minimum.
+Headless main-window callbacks receive a root UI spanning the viewport, matching native `App::ui` without the extra outer frame that kittest adds around ordinary UI callbacks.
+The harness implements `InnerSize` but does not implement native `MinInnerSize`; tests exercise the explicit growth command and assert row order, containment and usable plot frames at the resulting bound.
+Modal-only harnesses exercise smaller parents independently of the native main minimum, as can also happen when available display space is restricted.
+Status-fit tests derive their window widths from the rendered galley and actual text-column clip, at both text scales, for epoch and off-point lines.
+Modal accessibility scroll regions expose viewport bounds and content extents so containment and overlap checks distinguish visible controls from intentionally scrolled content.
 
 Conv's ignored `snapshot_` tests use `egui_kittest` 0.36.2 with only its `wgpu` feature and `image` PNG support.
 The harness calls the same drawing and logic methods as the native app, with the application's font/style setup and the actual initial 760 by 700 window size.

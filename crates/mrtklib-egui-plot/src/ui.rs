@@ -785,7 +785,7 @@ impl PlotApp {
             self.drag = None;
         }
     }
-    fn controls_height(&self, ui: &egui::Ui) -> f32 {
+    fn control_widths(&self, ui: &egui::Ui) -> Vec<f32> {
         let kind = self.controller.settings.plot;
         let mut widths = vec![layout::combo_width(ui, &[PLOTS[kind]])];
         widths.extend(["1", "2", "1-2"].map(|s| button_size(ui, &[s]).x));
@@ -837,10 +837,13 @@ impl PlotApp {
             )
             .x,
         );
-        let available = ui.available_width() - panel_margin(ui).x;
+        widths
+    }
+    fn controls_height(&self, ui: &egui::Ui, width: f32) -> f32 {
+        let available = width - panel_margin(ui).x;
         let mut rows = 1;
         let mut used = 0.0;
-        for width in widths {
+        for width in self.control_widths(ui) {
             if used > 0.0 && used + width > available {
                 rows += 1;
                 used = 0.0;
@@ -920,9 +923,10 @@ impl PlotApp {
                 .filter_map(|slot| self.controller.last_file(slot).map(|p| (slot, p)))
                 .collect();
             if !paths.is_empty() {
-                let width = (ui.available_width()
+                let width = ((ui.available_width()
                     - ui.spacing().item_spacing.x * (paths.len() - 1) as f32)
-                    / paths.len() as f32;
+                    / paths.len() as f32)
+                    .max(0.0);
                 ui.horizontal(|ui| {
                     for (slot, path) in paths {
                         ui.allocate_ui_with_layout(
@@ -945,6 +949,7 @@ impl PlotApp {
                                 );
                                 egui::ScrollArea::horizontal()
                                     .id_salt(("file path", slot))
+                                    .min_scrolled_width(0.0)
                                     .show(ui, |ui| {
                                         ui.add(
                                             egui::Label::new(format!("[{}] {text}", slot + 1))
@@ -1238,10 +1243,10 @@ impl PlotApp {
                 .interact_size
                 .y
                 .max(text_height + ui.spacing().button_padding.y * 2.0);
-            ui.heading("Options");
             let mark_labels: Vec<_> = SIZES.iter().map(u32::to_string).collect();
             let mark_choices: Vec<_> = mark_labels.iter().map(String::as_str).collect();
             let cells = OptionCells::measure(ui, draft, &mark_choices);
+<<<<<<< HEAD
             let width = cells.row_width(ui) * 3.0 + ui.spacing().item_spacing.x * 2.0;
             ui.set_width(width.min(layout::modal_size(ui).x));
             let body_height = layout::modal_body_height(ui, self.options_error.as_deref());
@@ -1442,6 +1447,200 @@ impl PlotApp {
             if let Some(e) = &self.options_error {
                 ui.colored_label(Color32::RED, mask(e, &[]));
             }
+=======
+            let width = 3.0 * cells.row_width(ui) + ui.spacing().item_spacing.x * 2.0;
+            ui.set_width(width.min(layout::modal_size(ui).x));
+            ui.heading("Options");
+            let error = self.options_error.as_ref().map(|e| mask(e, &[]));
+            layout::modal_body(ui, width, |ui| {
+                ui.set_min_width(width);
+                let columns: [egui::Rect; 3] = ui
+                    .horizontal_top(|ui| {
+                        std::array::from_fn(|column| {
+                            egui::Grid::new(("plot options column", column))
+                                .min_col_width(cells.row_width(ui))
+                                .min_row_height(ui.spacing().interact_size.y)
+                                .show(ui, |ui| match column {
+                                    0 => {
+                                        cells.row(ui, "Time Format", |ui| {
+                                            let mut value = if draft.week_time {
+                                                0
+                                            } else if draft.utc {
+                                                2
+                                            } else {
+                                                1
+                                            };
+                                            let response = option_combo(
+                                                ui,
+                                                "time format",
+                                                &mut value,
+                                                &TIME_FORMATS,
+                                            );
+                                            draft.week_time = value == 0;
+                                            draft.utc = value == 2;
+                                            response
+                                        });
+                                        cells.row(ui, "Lat/Lon Format", |ui| {
+                                            let mut value = usize::from(draft.dms);
+                                            let response = option_combo(
+                                                ui,
+                                                "lat lon format",
+                                                &mut value,
+                                                &LAT_LON_FORMATS,
+                                            );
+                                            draft.dms = value == 1;
+                                            response
+                                        });
+                                        cells.row(ui, "Show Statistics", |ui| {
+                                            ui.checkbox(&mut draft.statistics, "")
+                                        });
+                                    }
+                                    1 => {
+                                        cells.row(ui, "Grid/Grid Label", |ui| {
+                                            option_combo(
+                                                ui,
+                                                "grid format",
+                                                &mut draft.show_g_label,
+                                                &GRID_FORMATS,
+                                            )
+                                        });
+                                        cells.row(ui, "Auto Fit", |ui| {
+                                            let mut value = usize::from(draft.auto_fit);
+                                            let response = option_combo(
+                                                ui,
+                                                "auto fit",
+                                                &mut value,
+                                                &AUTO_FIT_CHOICES,
+                                            );
+                                            draft.auto_fit = value == 1;
+                                            response
+                                        });
+                                        cells.row(ui, "Y-Range (± m)", |ui| {
+                                            ui.add(
+                                                egui::DragValue::new(&mut draft.y_range).speed(0.1),
+                                            )
+                                        });
+                                        cells.row(ui, "Coordinate Origin", |ui| {
+                                            option_combo(
+                                                ui,
+                                                "coordinate origin",
+                                                &mut draft.origin,
+                                                &ORIGINS,
+                                            )
+                                        });
+                                    }
+                                    _ => {
+                                        cells.row(ui, "Plot Style", |ui| {
+                                            option_combo(
+                                                ui,
+                                                "plot style",
+                                                &mut draft.style,
+                                                &PLOT_STYLES,
+                                            )
+                                        });
+                                        cells.row(ui, "Mark Size", |ui| {
+                                            let mut index = SIZES
+                                                .iter()
+                                                .position(|size| *size == draft.mark_size)
+                                                .expect("validated mark size");
+                                            let response = option_combo(
+                                                ui,
+                                                "mark size",
+                                                &mut index,
+                                                &mark_choices,
+                                            );
+                                            draft.mark_size = SIZES[index];
+                                            response
+                                        });
+                                        for (label, value) in [
+                                            ("Grid label size", &mut draft.grid_label_size),
+                                            ("Statistics size", &mut draft.statistics_size),
+                                        ] {
+                                            cells.row(ui, label, |ui| {
+                                                ui.add(
+                                                    egui::DragValue::new(value)
+                                                        .range(TEXT_SIZE_RANGE)
+                                                        .clamp_existing_to_range(false)
+                                                        .speed(0.5)
+                                                        .suffix(" pt"),
+                                                )
+                                            });
+                                        }
+                                        cells
+                                            .row(ui, "Animation step", |ui| {
+                                                ui.add(egui::DragValue::new(&mut draft.anim_cycle))
+                                            })
+                                            .on_hover_text(
+                                                "Epochs per tick; nonpositive values act as one",
+                                            );
+                                        cells
+                                            .row(ui, "Update cycle (ms)", |ui| {
+                                                ui.add(egui::DragValue::new(&mut draft.ref_cycle))
+                                            })
+                                            .on_hover_text("Zero disables animation ticks");
+                                    }
+                                })
+                                .response
+                                .rect
+                        })
+                    })
+                    .inner;
+                let block = columns.into_iter().reduce(egui::Rect::union).unwrap();
+                // The shared LLH row starts at the actual middle label column and
+                // uses the remaining span up to the actual right column's edge.
+                let row_height = ui.spacing().interact_size.y.max(
+                    ui.text_style_height(&ui.style().drag_value_text_style)
+                        .max(ui.text_style_height(&egui::TextStyle::Body))
+                        + ui.spacing().button_padding.y * 2.0,
+                );
+                let row = egui::Rect::from_min_size(
+                    egui::pos2(columns[1].left(), ui.cursor().top()),
+                    egui::vec2(columns[2].right() - columns[1].left(), row_height),
+                );
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(row)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    |ui| {
+                        cells.label(ui, "Lat/Lon/Hgt");
+                        let count = draft.llh.len();
+                        for (i, label) in ["Latitude (deg)", "Longitude (deg)", "Height (m)"]
+                            .iter()
+                            .enumerate()
+                        {
+                            let remaining = (count - i) as f32;
+                            let width = (ui.available_width()
+                                - ui.spacing().item_spacing.x * (remaining - 1.0))
+                                / remaining;
+                            ui.add_enabled_ui(draft.origin == 5, |ui| {
+                                ui.add_sized(
+                                    egui::vec2(width, row_height),
+                                    egui::DragValue::new(&mut draft.llh[i])
+                                        .speed(if i < 2 { 0.000001 } else { 0.1 })
+                                        .max_decimals(if i < 2 { 9 } else { 4 }),
+                                )
+                            })
+                            .inner
+                            .on_hover_text(*label);
+                        }
+                    },
+                );
+                ui.separator();
+                ui.heading("Map");
+                ui.label("Tile URL ({z}/{x}/{y})");
+                ui.add(
+                    egui::TextEdit::singleline(&mut draft.tile_url).desired_width(block.width()),
+                );
+                ui.label("Tile attribution");
+                ui.add(
+                    egui::TextEdit::singleline(&mut draft.tile_attribution)
+                        .desired_width(block.width()),
+                );
+                if let Some(error) = &error {
+                    ui.colored_label(Color32::RED, error);
+                }
+            });
+>>>>>>> unit/g9-layout-rule
             ui.horizontal(|ui| {
                 ok = ui.button("OK").clicked();
                 cancel = ui.button("Cancel").clicked();
@@ -1758,27 +1957,53 @@ impl PlotApp {
         }
         items
     }
-    fn info_window(&mut self, ctx: &egui::Context) {
+    fn info_window(&mut self, ui: &egui::Ui) {
+        let ctx = ui.ctx();
         let items = self.info_items();
+        let parent = ctx.content_rect().shrink2(ui.spacing().item_spacing);
+        let heading = ui.text_style_height(&egui::TextStyle::Heading);
+        let frame = egui::Frame::window(ui.style());
+        // The title row has collapse, stretch, title, stretch and close atoms.
+        // egui uses Heading-height button cells and margins in both title and body.
+        let minimum = egui::vec2(
+            layout::row_width(
+                ui,
+                &[
+                    heading,
+                    0.0,
+                    text_width(ui, "Plot information", egui::TextStyle::Heading),
+                    0.0,
+                    heading,
+                ],
+            ),
+            heading + ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y,
+        ) + frame.total_margin().sum()
+            + egui::vec2(0.0, frame.inner_margin.sum().y);
         egui::Window::new("Plot information")
             .open(&mut self.info_open)
+            .constrain_to(parent)
             .default_width(ctx.content_rect().width() / 2.0)
+            .min_size(minimum.min(parent.size()))
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    if items.is_empty() {
-                        ui.label("No information or errors");
-                    }
-                    for (error, item) in items {
-                        ui.colored_label(
-                            if error {
-                                Color32::RED
-                            } else {
-                                ui.visuals().text_color()
-                            },
-                            mask(&item, &[]),
-                        );
-                    }
-                });
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                egui::ScrollArea::both()
+                    .min_scrolled_width(0.0)
+                    .min_scrolled_height(0.0)
+                    .show(ui, |ui| {
+                        if items.is_empty() {
+                            ui.label("No information or errors");
+                        }
+                        for (error, item) in items {
+                            ui.colored_label(
+                                if error {
+                                    Color32::RED
+                                } else {
+                                    ui.visuals().text_color()
+                                },
+                                mask(&item, &[]),
+                            );
+                        }
+                    });
             });
     }
     fn map_disabled_reason(&self) -> Option<String> {
@@ -1786,6 +2011,31 @@ impl PlotApp {
             Some("Set a tile URL in Options to enable Map".into())
         } else {
             self.controller.absolute_origin().err()
+        }
+    }
+    fn origin_text(&self) -> Option<String> {
+        if self.controller.settings.plot == 2 {
+            None
+        } else if self
+            .controller
+            .dataset_at(self.controller.selection.primary())
+            .is_some_and(|d| d.relative)
+        {
+            Some("Origin: file ENU baseline".into())
+        } else {
+            self.controller
+                .origin(&self.controller.settings.options)
+                .ok()
+                .map(|origin| {
+                    format!(
+                        "Origin: {}   {}",
+                        ORIGINS[self.controller.settings.options.origin],
+                        llh_text(
+                            ecef_to_llh(origin.position),
+                            self.controller.settings.options.dms
+                        ),
+                    )
+                })
         }
     }
     fn graphs(&mut self, ui: &mut egui::Ui) {
@@ -1809,23 +2059,13 @@ impl PlotApp {
         } else {
             [true; 3]
         };
-        if kind != 2 {
-            if self
-                .controller
-                .dataset_at(self.controller.selection.primary())
-                .is_some_and(|d| d.relative)
-            {
-                ui.label("Origin: file ENU baseline");
-            } else if let Ok(origin) = self.controller.origin(&self.controller.settings.options) {
-                ui.label(format!(
-                    "Origin: {}   {}",
-                    ORIGINS[self.controller.settings.options.origin],
-                    llh_text(
-                        ecef_to_llh(origin.position),
-                        self.controller.settings.options.dms
-                    )
-                ));
-            }
+        if let Some(origin) = self.origin_text() {
+            egui::ScrollArea::horizontal()
+                .id_salt("plot origin")
+                .min_scrolled_width(0.0)
+                .show(ui, |ui| {
+                    ui.add(egui::Label::new(origin).extend());
+                });
         }
 
         let panels = if kind == 0 {
@@ -2160,19 +2400,100 @@ impl PlotApp {
         }
         *response.transform.frame()
     }
+    fn status_height(&self, ui: &egui::Ui) -> f32 {
+        let lines = self.summary().lines().count() + 1 + usize::from(self.controller.loading);
+        let text = lines as f32
+            * (ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y);
+        text.max(row_height(ui) * 2.0 + ui.spacing().item_spacing.y)
+            + panel_margin(ui).y
+            + ui.spacing().scroll.floating_allocated_width
+    }
+    fn minimum_size(&self, ui: &egui::Ui) -> egui::Vec2 {
+        let gap = ui.spacing().item_spacing;
+        let panel = panel_margin(ui);
+        let central = egui::Frame::central_panel(ui.style()).total_margin().sum();
+        // Each equal path cell retains its slot prefix, an elision mark and its rate button.
+        let paths: Vec<_> = (0..2)
+            .filter(|slot| self.controller.last_file(*slot).is_some())
+            .collect();
+        let path_width = paths
+            .iter()
+            .map(|slot| {
+                layout::row_width(
+                    ui,
+                    &[
+                        text_width(ui, &format!("[{}] …", slot + 1), egui::TextStyle::Body),
+                        button_size(ui, &[&self.controller.rate_text(*slot)]).x,
+                    ],
+                )
+            })
+            .fold(0.0, f32::max);
+        let menus = layout::row_width(
+            ui,
+            &[
+                button_size(ui, &["File"]).x,
+                button_size(ui, &["Options"]).x,
+            ],
+        );
+        let menu_row = menus + paths.len() as f32 * (path_width + gap.x);
+        let status_row =
+            status_controls_width(ui, self.info_items().len()) + ui.spacing().interact_size.x;
+        let toolbar_item = self.control_widths(ui).into_iter().fold(0.0, f32::max);
+        // Leave a timestamp and numeric-axis label across the canvas, and three Body
+        // lines inside every panel. egui_plot uses Body for both tick and axis
+        // labels, with a quarter-line gap between them, plus our shared gaps.
+        let canvas_width = text_width(ui, "0000/00/00 00:00:00", egui::TextStyle::Body)
+            + text_width(ui, "-000.0", egui::TextStyle::Body)
+            + ui.text_style_height(&egui::TextStyle::Body) * 2.0;
+        let width =
+            (menu_row.max(status_row).max(toolbar_item) + panel.x).max(canvas_width + central.x);
+        let count = if self.controller.settings.plot == 0 {
+            1
+        } else {
+            self.controller
+                .settings
+                .components
+                .iter()
+                .filter(|enabled| **enabled)
+                .count()
+                .max(1)
+        };
+        let origin = if self.origin_text().is_some() {
+            ui.text_style_height(&egui::TextStyle::Body)
+                + gap.y
+                + ui.spacing().scroll.floating_allocated_width
+        } else {
+            0.0
+        };
+        let axes = if self.controller.settings.plot == 0 {
+            0.0
+        } else {
+            ui.text_style_height(&egui::TextStyle::Body) * 2.25 + gap.y * 2.0
+        };
+        let canvas_height = count as f32
+            * (ui.text_style_height(&egui::TextStyle::Body) * 3.0 + axes)
+            + count.saturating_sub(1) as f32 * gap.y
+            + origin
+            + central.y;
+        let scroll =
+            if self.playback.show_track && self.playback_count() > 0 && self.data_selected() {
+                row_height(ui) + panel.y
+            } else {
+                0.0
+            };
+        egui::vec2(
+            width,
+            self.controls_height(ui, width) + scroll + self.status_height(ui) + canvas_height,
+        )
+    }
     fn draw(&mut self, ui: &mut egui::Ui) {
+        layout::minimum_window_size(ui, self.minimum_size(ui));
         egui::Panel::top("plot controls")
-            .exact_size(self.controls_height(ui))
+            .exact_size(self.controls_height(ui, ui.available_width()))
             .show(ui, |ui| self.controls(ui));
         self.time_scroll(ui);
         self.remember_error();
-        let lines = self.summary().lines().count() + 1 + usize::from(self.controller.loading);
-        let text_height = lines as f32
-            * (ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y);
-        let buttons_height = row_height(ui) * 2.0 + ui.spacing().item_spacing.y;
-        let status_height = text_height.max(buttons_height)
-            + panel_margin(ui).y
-            + ui.spacing().scroll.floating_allocated_width;
+        let status_height = self.status_height(ui);
         egui::Panel::bottom("plot status")
             .exact_size(status_height)
             .show(ui, |ui| {
@@ -2180,25 +2501,20 @@ impl PlotApp {
                     let items = self.info_items();
                     let percent_size = button_size(ui, &["% Interval", "% Epochs"]);
                     let coordinate_size = button_size(ui, &["LLH", "ENU"]);
-                    let info_width = if items.is_empty() {
-                        0.0
-                    } else {
-                        button_size(ui, &[&format!("⚠ {}", items.len())]).x
-                            + ui.spacing().item_spacing.x
-                    };
-                    let controls = percent_size.x.max(coordinate_size.x + info_width)
-                        + ui.spacing().item_spacing.x;
+                    let controls = status_controls_width(ui, items.len());
                     self.status_width = (ui.available_width() - controls).max(1.0);
                     self.status_measure = Some((
                         ui.painter().clone(),
                         egui::TextStyle::Body.resolve(ui.style()),
                     ));
                     let (cursor_text, _) = self.cursor_status(self.hovered);
-                    // A hovered epoch decides; otherwise the last decision is kept, so the button
-                    // stays while the pointer moves to it. Without one (start, resize, new samples)
-                    // the selected or first epoch decides.
+                    // The current epoch or ground-track coordinate line decides. Keep that
+                    // decision outside the plot so the button stays reachable; otherwise
+                    // a representative epoch handles start, resize and new samples.
                     let key = (self.status_width, self.revision);
-                    if self.hovered.is_some() {
+                    if self.hovered.is_some()
+                        || (self.controller.settings.plot == 0 && self.cursor.is_some())
+                    {
                         let both = self.cursor_status(self.hovered).1;
                         self.coordinate_fit = Some((key.0, key.1, both));
                     } else if self.coordinate_fit.is_none_or(|(w, r, _)| (w, r) != key) {
@@ -2216,6 +2532,7 @@ impl PlotApp {
                             ui.set_min_width(self.status_width);
                             egui::ScrollArea::horizontal()
                                 .id_salt("status text")
+                                .min_scrolled_width(0.0)
                                 .show(ui, |ui| {
                                     for line in self.summary().lines() {
                                         ui.add(egui::Label::new(line).extend());
@@ -2295,7 +2612,7 @@ impl PlotApp {
         if previous_hover != self.hovered || previous_cursor != self.cursor {
             ui.ctx().request_repaint();
         }
-        self.info_window(ui.ctx());
+        self.info_window(ui);
         self.options_dialog(ui.ctx());
         self.map_notice_dialog(ui.ctx());
     }
@@ -2730,6 +3047,19 @@ mod tests;
 /// Name of the displayed time system (data are held in GPST).
 fn time_label(o: &crate::settings::Options) -> &'static str {
     if o.utc && !o.week_time { "UTC" } else { "GPST" }
+}
+
+fn status_controls_width(ui: &egui::Ui, info_count: usize) -> f32 {
+    let coordinate = button_size(ui, &["LLH", "ENU"]).x;
+    let info = if info_count == 0 {
+        0.0
+    } else {
+        button_size(ui, &[&format!("⚠ {info_count}")]).x + ui.spacing().item_spacing.x
+    };
+    button_size(ui, &["% Interval", "% Epochs"])
+        .x
+        .max(coordinate + info)
+        + ui.spacing().item_spacing.x
 }
 
 fn panel_margin(ui: &egui::Ui) -> egui::Vec2 {
