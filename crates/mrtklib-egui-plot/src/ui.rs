@@ -904,9 +904,10 @@ impl PlotApp {
                 .filter_map(|slot| self.controller.last_file(slot).map(|p| (slot, p)))
                 .collect();
             if !paths.is_empty() {
-                let width = (ui.available_width()
+                let width = ((ui.available_width()
                     - ui.spacing().item_spacing.x * (paths.len() - 1) as f32)
-                    / paths.len() as f32;
+                    / paths.len() as f32)
+                    .max(0.0);
                 ui.horizontal(|ui| {
                     for (slot, path) in paths {
                         ui.allocate_ui_with_layout(
@@ -929,6 +930,7 @@ impl PlotApp {
                                 );
                                 egui::ScrollArea::horizontal()
                                     .id_salt(("file path", slot))
+                                    .min_scrolled_width(0.0)
                                     .show(ui, |ui| {
                                         ui.add(
                                             egui::Label::new(format!("[{}] {text}", slot + 1))
@@ -1219,7 +1221,7 @@ impl PlotApp {
             ui.set_width(width.min(layout::modal_size(ui).x));
             ui.heading("Options");
             let error = self.options_error.as_ref().map(|e| mask(e, &[]));
-            layout::modal_body(ui, width, error.as_deref(), |ui| {
+            layout::modal_body(ui, width, |ui| {
                 ui.set_min_width(width);
                 let columns: [egui::Rect; 3] = ui
                     .horizontal_top(|ui| {
@@ -1403,6 +1405,9 @@ impl PlotApp {
                     egui::TextEdit::singleline(&mut draft.tile_attribution)
                         .desired_width(block.width()),
                 );
+                if let Some(error) = &error {
+                    ui.colored_label(Color32::RED, error);
+                }
             });
             ui.horizontal(|ui| {
                 ok = ui.button("OK").clicked();
@@ -1657,27 +1662,53 @@ impl PlotApp {
         }
         items
     }
-    fn info_window(&mut self, ctx: &egui::Context) {
+    fn info_window(&mut self, ui: &egui::Ui) {
+        let ctx = ui.ctx();
         let items = self.info_items();
+        let parent = ctx.content_rect().shrink2(ui.spacing().item_spacing);
+        let heading = ui.text_style_height(&egui::TextStyle::Heading);
+        let frame = egui::Frame::window(ui.style());
+        // The title row has collapse, stretch, title, stretch and close atoms.
+        // egui uses Heading-height button cells and margins in both title and body.
+        let minimum = egui::vec2(
+            layout::row_width(
+                ui,
+                &[
+                    heading,
+                    0.0,
+                    text_width(ui, "Plot information", egui::TextStyle::Heading),
+                    0.0,
+                    heading,
+                ],
+            ),
+            heading + ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y,
+        ) + frame.total_margin().sum()
+            + egui::vec2(0.0, frame.inner_margin.sum().y);
         egui::Window::new("Plot information")
             .open(&mut self.info_open)
+            .constrain_to(parent)
             .default_width(ctx.content_rect().width() / 2.0)
+            .min_size(minimum.min(parent.size()))
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    if items.is_empty() {
-                        ui.label("No information or errors");
-                    }
-                    for (error, item) in items {
-                        ui.colored_label(
-                            if error {
-                                Color32::RED
-                            } else {
-                                ui.visuals().text_color()
-                            },
-                            mask(&item, &[]),
-                        );
-                    }
-                });
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                egui::ScrollArea::both()
+                    .min_scrolled_width(0.0)
+                    .min_scrolled_height(0.0)
+                    .show(ui, |ui| {
+                        if items.is_empty() {
+                            ui.label("No information or errors");
+                        }
+                        for (error, item) in items {
+                            ui.colored_label(
+                                if error {
+                                    Color32::RED
+                                } else {
+                                    ui.visuals().text_color()
+                                },
+                                mask(&item, &[]),
+                            );
+                        }
+                    });
             });
     }
     fn map_disabled_reason(&self) -> Option<String> {
@@ -1734,7 +1765,12 @@ impl PlotApp {
             [true; 3]
         };
         if let Some(origin) = self.origin_text() {
-            ui.label(origin);
+            egui::ScrollArea::horizontal()
+                .id_salt("plot origin")
+                .min_scrolled_width(0.0)
+                .show(ui, |ui| {
+                    ui.add(egui::Label::new(origin).extend());
+                });
         }
 
         let panels = if kind == 0 {
@@ -2111,9 +2147,10 @@ impl PlotApp {
             status_controls_width(ui, self.info_items().len()) + ui.spacing().interact_size.x;
         let toolbar_item = self.control_widths(ui).into_iter().fold(0.0, f32::max);
         // Leave a timestamp and numeric-axis label across the canvas, and three Body
-        // lines inside every panel in addition to its two axis-label lines.
-        let canvas_width = text_width(ui, "0000/00/00 00:00:00", egui::TextStyle::Small)
-            + text_width(ui, "-000.0", egui::TextStyle::Small)
+        // lines inside every panel. egui_plot uses Body for both tick and axis
+        // labels, with a quarter-line gap between them, plus our shared gaps.
+        let canvas_width = text_width(ui, "0000/00/00 00:00:00", egui::TextStyle::Body)
+            + text_width(ui, "-000.0", egui::TextStyle::Body)
             + ui.text_style_height(&egui::TextStyle::Body) * 2.0;
         let width =
             (menu_row.max(status_row).max(toolbar_item) + panel.x).max(canvas_width + central.x);
@@ -2128,21 +2165,20 @@ impl PlotApp {
                 .count()
                 .max(1)
         };
-        let origin = self.origin_text().map_or(0.0, |text| {
-            egui::WidgetText::from(text)
-                .into_galley(
-                    ui,
-                    Some(egui::TextWrapMode::Wrap),
-                    width - central.x,
-                    egui::TextStyle::Body,
-                )
-                .size()
-                .y
+        let origin = if self.origin_text().is_some() {
+            ui.text_style_height(&egui::TextStyle::Body)
                 + gap.y
-        });
+                + ui.spacing().scroll.floating_allocated_width
+        } else {
+            0.0
+        };
+        let axes = if self.controller.settings.plot == 0 {
+            0.0
+        } else {
+            ui.text_style_height(&egui::TextStyle::Body) * 2.25 + gap.y * 2.0
+        };
         let canvas_height = count as f32
-            * (ui.text_style_height(&egui::TextStyle::Body) * 3.0
-                + ui.text_style_height(&egui::TextStyle::Small) * 2.0)
+            * (ui.text_style_height(&egui::TextStyle::Body) * 3.0 + axes)
             + count.saturating_sub(1) as f32 * gap.y
             + origin
             + central.y;
@@ -2203,6 +2239,7 @@ impl PlotApp {
                             ui.set_min_width(self.status_width);
                             egui::ScrollArea::horizontal()
                                 .id_salt("status text")
+                                .min_scrolled_width(0.0)
                                 .show(ui, |ui| {
                                     for line in self.summary().lines() {
                                         ui.add(egui::Label::new(line).extend());
@@ -2282,7 +2319,7 @@ impl PlotApp {
         if previous_hover != self.hovered || previous_cursor != self.cursor {
             ui.ctx().request_repaint();
         }
-        self.info_window(ui.ctx());
+        self.info_window(ui);
         self.options_dialog(ui.ctx());
     }
 }

@@ -16,6 +16,8 @@ const INTERVALS: [&str; 12] = [
     "0", "0.05", "0.1", "0.2", "0.25", "0.5", "1", "5", "10", "15", "30", "60",
 ];
 const FREQUENCY_HELP: &str = "-f N takes the first N MRTKLIB frequency slots per system:\nGPS L1 L2 L5; GLONASS G1 G2; Galileo E1 E5a E5b E6 E5ab; QZSS L1 L5 L2 L6; SBAS L1 L5; BeiDou B1I B3 B2I/B2b B1C B2a; NavIC L5 S";
+const HEADER_HELP: &str =
+    "Slash-joined fields cannot contain '/' or empty fields before nonempty fields.";
 
 pub(crate) struct Conv {
     controller: Controller,
@@ -189,7 +191,7 @@ impl Conv {
             ui.set_width(width.min(layout::modal_size(ui).x));
             ui.set_max_height(layout::modal_size(ui).y);
             ui.heading("Options");
-            layout::modal_body(ui, width, error.as_deref(), |ui| {
+            layout::modal_body(ui, width, |ui| {
                 ui.vertical(|ui| {
                     option_row(ui, "RINEX Ver", |ui| {
                         egui::ComboBox::from_id_salt("rinex version").selected_text(&draft.version).width(layout::combo_width(ui, &VERSIONS)).height(layout::choice_height(ui, VERSIONS.len())).show_ui(ui, |ui| {
@@ -230,7 +232,7 @@ impl Conv {
                     ui.checkbox(&mut draft.iono, "Iono Corr"); ui.checkbox(&mut draft.time_corr, "Time Corr"); ui.checkbox(&mut draft.leap_sec, "Leap Sec");
                     disabled_check(ui, "Phase Shift", false, "mrtk convert has no phase shift argument"); ui.checkbox(&mut draft.half_cycle, "Half Cyc Corr");
                 });
-                ui.label("Slash-joined fields cannot contain '/' or empty fields before nonempty fields.");
+                ui.label(HEADER_HELP);
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.label("Observation Types");
@@ -255,6 +257,7 @@ impl Conv {
                         ui.add_enabled(false, egui::Button::new("FCN...")).on_disabled_hover_text("mrtk convert has no FCN argument");
                     });
                 });
+                if let Some(error) = &error { ui.colored_label(egui::Color32::DARK_RED, error); }
             });
             ui.horizontal(|ui| { ok = ui.button("OK").clicked(); cancel = ui.button("Cancel").clicked(); });
         });
@@ -298,7 +301,7 @@ impl Conv {
             ui.set_width(width.min(layout::modal_size(ui).x));
             ui.set_max_height(layout::modal_size(ui).y);
             ui.heading("Signal Mask");
-            layout::modal_body(ui, width, self.mask_error.as_deref(), |ui| {
+            layout::modal_body(ui, width, |ui| {
                 for (values, group) in mask.0.iter_mut().zip(&GROUPS) {
                     ui.group(|ui| {
                         ui.label(group.name);
@@ -308,6 +311,9 @@ impl Conv {
                             }
                         });
                     });
+                }
+                if let Some(error) = &self.mask_error {
+                    ui.colored_label(egui::Color32::DARK_RED, error);
                 }
             });
             ui.horizontal(|ui| {
@@ -362,7 +368,7 @@ impl Conv {
                 );
                 ui.set_width(width.min(layout::modal_size(ui).x));
                 ui.heading("Conversion is running");
-                layout::modal_body(ui, width, None, |ui| {
+                layout::modal_body(ui, width, |ui| {
                     ui.label("Killing the conversion may leave output files incomplete.");
                 });
                 ui.horizontal(|ui| {
@@ -405,7 +411,7 @@ impl Conv {
                     );
                 ui.set_width(width.min(layout::modal_size(ui).x));
                 ui.heading("Existing output files");
-                layout::modal_body(ui, width, None, |ui| {
+                layout::modal_body(ui, width, |ui| {
                     for path in &pending.paths {
                         ui.label(mrtklib_egui_supervisor::mask::mask(
                             &path.to_string_lossy(),
@@ -488,6 +494,7 @@ impl Conv {
             || self.controller.overwrite.is_some()
             || self.file_dialog.is_some();
         egui::CentralPanel::default().show(ui, |ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             let form = egui::ScrollArea::vertical()
                 .id_salt("main form")
                 .max_height((ui.available_height() - footer_height(ui)).max(row_height(ui)))
@@ -533,7 +540,7 @@ impl Conv {
             ui.separator();
             ui.add(egui::Label::new(&view.message).truncate())
                 .on_hover_text(&view.message);
-            egui::ScrollArea::vertical()
+            egui::ScrollArea::both()
                 .id_salt("stderr")
                 .max_height(
                     (ui.available_height() - row_height(ui) - ui.spacing().item_spacing.y * 2.0)
@@ -771,5 +778,9 @@ fn options_width(ui: &egui::Ui) -> f32 {
         .sum::<f32>()
         + gap * (SYSTEMS.len() - 1) as f32
         + egui::Frame::group(ui.style()).total_margin().sum().x;
-    fields.max(corrections).max(observations).max(systems)
+    fields
+        .max(corrections)
+        .max(observations)
+        .max(systems)
+        .max(text_width(ui, HEADER_HELP, egui::TextStyle::Body))
 }

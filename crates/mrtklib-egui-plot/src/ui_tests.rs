@@ -42,7 +42,7 @@ fn raw_harness(controller: Controller, scale: f32, pixels: f32) -> Harness<'stat
                     styled = true;
                 }
                 app.update_logic(ui.ctx());
-                app.draw(ui);
+                app.draw(&mut layout_contract::native_ui(ui));
             },
             PlotApp::with_controller(controller),
         )
@@ -2606,6 +2606,167 @@ fn snapshot_grid_circles_labels() {
 mod layout_contract {
     use super::*;
     include!("../../mrtklib-egui-common/src/layout_test_support.rs");
+
+    #[test]
+    fn measured_main_minima_keep_every_plot_usable() {
+        for (kind, plot_name) in PLOTS.iter().enumerate() {
+            let controller = || {
+                let mut controller = two_solutions(kind);
+                controller.settings.last_file = Some("/observations/solution_one.pos".into());
+                controller.settings.last_file2 = Some("/observations/solution_two.pos".into());
+                controller
+            };
+            let mut app = PlotApp::with_controller(controller());
+            app.playback.show_track = true;
+            assert_minimum_commands(|ui| app.draw(ui));
+            for scale in [1.0, 1.6] {
+                let mut h = scaled_harness(controller(), scale, 1.5);
+                h.state_mut().playback.show_track = true;
+                assert_minimum_respected(&mut h);
+                let geometry = h.state().geometry.unwrap();
+                let line = h.ctx.global_style().text_styles[&egui::TextStyle::Body].size;
+                for frame in geometry.frames.into_iter().flatten() {
+                    assert!(h.ctx.content_rect().contains_rect(frame));
+                    assert!(frame.height() >= line * 3.0, "plot {kind}: {frame:?}");
+                }
+                let file = h.get_by_label("File").rect();
+                let options = h.get_by_label("Options").rect();
+                assert!(file.right() <= options.left());
+                assert!(options.bottom() <= h.get_by_label("Show Track").rect().top());
+                let mut toolbar = vec![
+                    h.get(
+                        egui_kittest::kittest::By::new()
+                            .role(egui::accesskit::Role::ComboBox)
+                            .value(plot_name),
+                    )
+                    .rect(),
+                ];
+                for label in [
+                    "1",
+                    "2",
+                    "1-2",
+                    "Plot1",
+                    "Plot2",
+                    "Plot3",
+                    "U",
+                    "All",
+                    "FIX",
+                    "FLOAT",
+                    "SBAS",
+                    "DGPS",
+                    "SINGLE",
+                    "PPP",
+                    "Show Grid",
+                    "Map",
+                    "Show Track",
+                    "Fix Center",
+                    "Fix Horiz",
+                    "Fix Vert",
+                    "Animate",
+                    "Fit Horizontal",
+                    "Fit Vertical",
+                    "Center Origin",
+                    "5m...",
+                ] {
+                    if let Some(node) = h.query_by_label(label) {
+                        toolbar.push(node.rect());
+                    }
+                }
+                let tolerance = 1.0 / h.ctx.pixels_per_point();
+                for pair in toolbar.windows(2) {
+                    assert!(
+                        pair[0].bottom() <= pair[1].top() + tolerance
+                            || (pair[0].right() <= pair[1].left() + tolerance
+                                && pair[0].top() < pair[1].bottom()
+                                && pair[1].top() < pair[0].bottom()),
+                        "toolbar order changed: {pair:?}"
+                    );
+                }
+                let scroll = h.get_by_label("Time Scroll").rect();
+                assert!(h.get_by_label("Show Track").rect().bottom() <= scroll.top());
+                assert!(scroll.bottom() <= geometry.canvas.top());
+                assert!(geometry.canvas.bottom() <= h.get_by_label("% Epochs").rect().top());
+            }
+        }
+    }
+
+    #[test]
+    fn options_keep_their_content_geometry_when_capped() {
+        for scale in [1.0, 1.6] {
+            let mut styled = false;
+            let mut app = PlotApp::with_controller(Controller::fixture(crate::reader::synthetic()));
+            app.options = Some(Options::default());
+            let mut h = Harness::builder()
+                .with_pixels_per_point(1.5)
+                .with_size(egui::vec2(INITIAL_SIZE[0], INITIAL_SIZE[1]) * (2.0 * scale))
+                .build_ui_state(
+                    move |ui, app: &mut PlotApp| {
+                        if !styled {
+                            mrtklib_egui_common::setup(ui.ctx());
+                            ui.ctx().all_styles_mut(|style| {
+                                for font in style.text_styles.values_mut() {
+                                    font.size *= scale;
+                                }
+                            });
+                            styled = true;
+                        }
+                        app.options_dialog(ui.ctx());
+                    },
+                    app,
+                );
+            let full = modal_layout(&h, "plot options");
+            assert_modal_contained(&h, &full);
+            assert!(full.outer.width() < h.ctx.content_rect().width());
+            assert!(full.extent.max_elem() <= 1.0 / h.ctx.pixels_per_point());
+            h.set_size(full.outer.size() * 0.75);
+            h.run();
+            let capped = modal_layout(&h, "plot options");
+            assert_modal_contained(&h, &capped);
+            assert!(capped.extent.x > 0.0 && capped.extent.y > 0.0);
+            assert_no_modal_reflow(&full, &capped, 2.0 / h.ctx.pixels_per_point());
+            h.get_by_label("Animation step").scroll_to_me();
+            h.run();
+            assert!(
+                h.ctx
+                    .content_rect()
+                    .contains_rect(h.get_by_label("Animation step").rect())
+            );
+        }
+    }
+
+    #[test]
+    fn information_stays_inside_the_parent_and_does_not_reflow() {
+        for scale in [1.0, 1.6] {
+            let mut h = scaled_harness(Controller::fixture(crate::reader::synthetic()), scale, 1.5);
+            let message = "A retained diagnostic with a path and details. ".repeat(12);
+            h.state_mut().errors = (0..30).map(|i| format!("{i}: {message}")).collect();
+            h.state_mut().info_open = true;
+            h.run();
+            let first = h.get_by_label(&format!("0: {message}")).rect();
+            let last = h.get_by_label(&format!("29: {message}")).rect();
+            let window = h
+                .get(
+                    egui_kittest::kittest::By::new()
+                        .role(egui::accesskit::Role::Window)
+                        .label("Plot information"),
+                )
+                .rect();
+            assert!(h.ctx.content_rect().contains_rect(window));
+            assert!(
+                first.height()
+                    < h.ctx.global_style().text_styles[&egui::TextStyle::Body].size * 2.0
+            );
+            assert!(first.width() > window.width() && last.bottom() > window.bottom());
+            h.get_by_label(&format!("29: {message}")).scroll_to_me();
+            h.run();
+            let last = h.get_by_label(&format!("29: {message}")).rect();
+            assert!(last.top() >= window.top() && last.bottom() <= window.bottom());
+            assert!(
+                (last.size() - first.size()).abs().max_elem()
+                    <= h.ctx.global_style().text_styles[&egui::TextStyle::Body].size
+            );
+        }
+    }
 
     #[test]
     fn options_are_content_sized_centred_and_scroll_when_capped() {

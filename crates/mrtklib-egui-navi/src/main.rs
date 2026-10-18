@@ -106,10 +106,16 @@ impl Navi {
                     ui.cursor().top() - top + ui.text_style_height(&egui::TextStyle::Body) * 3.0,
                 ) + egui::Frame::central_panel(ui.style()).total_margin().sum(),
             );
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.label(&view.status);
-            });
+            egui::ScrollArea::both()
+                .min_scrolled_width(0.0)
+                .show(ui, |ui| {
+                    ui.add(egui::Label::new(&view.status).extend());
+                });
         });
+        self.overwrite_dialog(ui.ctx());
+    }
+
+    fn overwrite_dialog(&mut self, ctx: &egui::Context) {
         let directory = self.controller.working_directory();
         let labels: Vec<_> =
             self.controller
@@ -127,7 +133,7 @@ impl Navi {
         if let Some(dialog) = &mut self.controller.overwrite_dialog {
             // The modal is drawn inside the compact navi window: bound it by the window,
             // scroll long paths on both axes, so the layout and buttons stay in place.
-            layout::modal(ui.ctx(), egui::Id::new("overwrite outputs")).show(ui.ctx(), |ui| {
+            layout::modal(ctx, egui::Id::new("overwrite outputs")).show(ctx, |ui| {
                 let width = labels
                     .iter()
                     .map(|label| {
@@ -145,7 +151,7 @@ impl Navi {
                     ));
                 ui.set_width(width.min(layout::modal_size(ui).x));
                 ui.heading("Existing output files");
-                layout::modal_body(ui, width, None, |ui| {
+                layout::modal_body(ui, width, |ui| {
                     ui.label(format!("Working directory: {directory}"));
                     for (row, label) in dialog.paths.iter_mut().zip(labels) {
                         ui.group(|ui| {
@@ -259,6 +265,109 @@ mod layout_tests {
     use super::*;
     include!("../../mrtklib-egui-common/src/layout_test_support.rs");
     #[test]
+    fn measured_main_minimum_is_published_and_enforced() {
+        let mut app = Navi {
+            controller: Controller::for_ui_tests(),
+        };
+        assert_minimum_commands(|ui| app.draw(ui));
+        for scale in [1.0, 1.6] {
+            let mut styled = false;
+            let mut h = egui_kittest::Harness::builder()
+                .with_pixels_per_point(1.5)
+                .build_ui_state(
+                    move |ui, app: &mut Navi| {
+                        if !styled {
+                            mrtklib_egui_common::setup(ui.ctx());
+                            ui.ctx().all_styles_mut(|style| {
+                                for font in style.text_styles.values_mut() {
+                                    font.size *= scale;
+                                }
+                            });
+                            styled = true;
+                        }
+                        app.draw(&mut native_ui(ui));
+                    },
+                    Navi {
+                        controller: Controller::for_ui_tests(),
+                    },
+                );
+            assert_minimum_respected(&mut h);
+            let start = h.get_by_label("Start").rect();
+            let options = h.get_by_label("Options...").rect();
+            let exit = h.get_by_label("Exit").rect();
+            assert!(start.right() <= options.left() && options.right() <= exit.left());
+            assert!(start.center().y == exit.center().y);
+            let view = h.state().controller.view();
+            let rows = [
+                &*view.times[0],
+                &*view.times[1],
+                &*view.solution_label,
+                "Lat:",
+                "Lon:",
+                "He:",
+                "σ",
+                &*view.quality,
+                "Start",
+                &*view.status,
+            ]
+            .map(|label| h.get_by_label(label).rect());
+            assert!(
+                rows.windows(2)
+                    .all(|pair| pair[0].bottom() <= pair[1].top())
+            );
+        }
+    }
+
+    #[test]
+    fn overwrite_dialog_scrolls_paths_without_reflow() {
+        for scale in [1.0, 1.6] {
+            let mut styled = false;
+            let mut app = Navi {
+                controller: Controller::for_ui_tests(),
+            };
+            app.controller.overwrite_dialog = Some(controller::OverwriteDialog {
+                paths: (0..12)
+                    .map(|i| controller::OutputChoice {
+                        path: format!("/output/receiver_observation_solution_{i}.pos"),
+                        overwrite: false,
+                    })
+                    .collect(),
+            });
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(INITIAL_SIZE[0], INITIAL_SIZE[1]) * (3.0 * scale))
+                .with_pixels_per_point(1.5)
+                .build_ui_state(
+                    move |ui, app: &mut Navi| {
+                        if !styled {
+                            mrtklib_egui_common::setup(ui.ctx());
+                            ui.ctx().all_styles_mut(|style| {
+                                for font in style.text_styles.values_mut() {
+                                    font.size *= scale;
+                                }
+                            });
+                            styled = true;
+                        }
+                        app.overwrite_dialog(ui.ctx());
+                    },
+                    app,
+                );
+            h.run();
+            let full = modal_layout(&h, "overwrite outputs");
+            assert_modal_contained(&h, &full);
+            assert!(full.outer.width() < h.ctx.content_rect().width());
+            h.set_size(full.outer.size() * 0.75);
+            h.run();
+            let capped = modal_layout(&h, "overwrite outputs");
+            assert_modal_contained(&h, &capped);
+            assert!(capped.extent.x > 0.0 && capped.extent.y > 0.0);
+            assert_no_modal_reflow(&full, &capped, 2.0 / h.ctx.pixels_per_point());
+            for label in ["Start", "Cancel"] {
+                assert!(capped.outer.contains_rect(h.get_by_label(label).rect()));
+            }
+        }
+    }
+
+    #[test]
     fn window_layout_at_text_and_pixel_scales() {
         for scale in [1.0, 1.6] {
             for pixels in [1.0, 1.5] {
@@ -277,7 +386,7 @@ mod layout_tests {
                                 });
                                 styled = true;
                             }
-                            app.draw(ui);
+                            app.draw(&mut native_ui(ui));
                         },
                         Navi {
                             controller: Controller::for_ui_tests(),

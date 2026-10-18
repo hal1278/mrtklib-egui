@@ -44,6 +44,34 @@ mod layout_tests {
     use super::*;
     include!("../../mrtklib-egui-common/src/layout_test_support.rs");
     #[test]
+    fn measured_main_minimum_is_published_and_enforced() {
+        assert_minimum_commands(|ui| App.draw(ui));
+        for scale in [1.0, 1.6] {
+            let mut styled = false;
+            let mut h = egui_kittest::Harness::builder()
+                .with_pixels_per_point(1.5)
+                .build_ui(move |ui| {
+                    if !styled {
+                        mrtklib_egui_common::setup(ui.ctx());
+                        ui.ctx().all_styles_mut(|style| {
+                            for font in style.text_styles.values_mut() {
+                                font.size *= scale;
+                            }
+                        });
+                        styled = true;
+                    }
+                    App.draw(&mut native_ui(ui));
+                });
+            assert_minimum_respected(&mut h);
+            assert!(
+                h.get_by_label("RTKPOST equivalent: not implemented yet.")
+                    .rect()
+                    .bottom()
+                    <= h.get_by_label("Exit").rect().top()
+            );
+        }
+    }
+    #[test]
     fn window_layout_at_text_and_pixel_scales() {
         for scale in [1.0, 1.6] {
             for pixels in [1.0, 1.5] {
@@ -62,7 +90,7 @@ mod layout_tests {
                                 });
                                 styled = true;
                             }
-                            app.draw(ui);
+                            app.draw(&mut native_ui(ui));
                         },
                         App,
                     );

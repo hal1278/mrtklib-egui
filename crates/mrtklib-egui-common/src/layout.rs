@@ -68,7 +68,10 @@ pub fn minimum_window_size(ui: &egui::Ui, size: egui::Vec2) {
         ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(size));
     }
     let current = ctx.content_rect().size();
-    if current.x < size.x || current.y < size.y {
+    // The backend and egui can round the same extent to neighbouring pixel edges.
+    // Do not keep requesting a resize for that subpixel difference.
+    let tolerance = 1.0 / pixels;
+    if current.x + tolerance < size.x || current.y + tolerance < size.y {
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(current.max(size)));
     }
 }
@@ -94,12 +97,7 @@ fn modal_body_height(ui: &egui::Ui) -> f32 {
 
 /// Scroll the measured, non-reflowing body, retaining the heading and footer.
 /// Expose its viewport and scroll extent to accessibility clients as well.
-pub fn modal_body<R>(
-    ui: &mut egui::Ui,
-    width: f32,
-    error: Option<&str>,
-    content: impl FnOnce(&mut egui::Ui) -> R,
-) -> R {
+pub fn modal_body<R>(ui: &mut egui::Ui, width: f32, content: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let body = egui::ScrollArea::both()
         .id_salt("modal body")
         .min_scrolled_width(0.0)
@@ -108,14 +106,16 @@ pub fn modal_body<R>(
         .show(ui, |ui| {
             ui.set_width(width);
             let result = content(ui);
-            if let Some(error) = error {
-                ui.colored_label(egui::Color32::DARK_RED, error);
-            }
             (ui.unique_id(), result)
         });
     ui.ctx().accesskit_node_builder(body.inner.0, |node| {
         node.set_role(egui::accesskit::Role::ScrollView);
-        let rect = body.inner_rect;
+        // egui's output retains the viewport from before auto_shrink. The actual
+        // allocated viewport is limited by the content on each shrinking axis.
+        let rect = egui::Rect::from_min_size(
+            body.inner_rect.min,
+            body.inner_rect.size().min(body.content_size),
+        );
         node.set_bounds(egui::accesskit::Rect {
             x0: rect.left().into(),
             y0: rect.top().into(),
