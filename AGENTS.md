@@ -57,6 +57,13 @@ Allowed, and part of the GUI's job:
 - Mask credentials at a single point before anything is displayed or logged.
 - Keep the way the backend is launched replaceable (bundled `mrtk` now, possibly the GUI executable itself later).
 
+## Layout
+
+Widget sizes and positions come from measured text, shared style values or the parent layout.
+Numeric size constants belong only in `mrtklib-egui-common::setup`, except each application's `INITIAL_SIZE`.
+Controls whose labels change reserve the measured width of their widest possible label.
+Measure before layout on every pass so font, language and scale changes work on the first frame.
+
 ## Naming
 
 - Use `Backend` only for the `mrtk` process, never for a GUI-internal layer.

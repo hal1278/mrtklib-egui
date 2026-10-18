@@ -7,10 +7,11 @@ use crate::{
     signal_mask::{GROUPS, SignalMask},
 };
 use eframe::egui;
+use mrtklib_egui_common::layout::{
+    self, button_size, edit_width, row_height, text_edit, text_width,
+};
 
 pub(crate) const INITIAL_SIZE: [f32; 2] = [760.0, 700.0];
-const COMBO_HEIGHT: f32 = 400.0;
-const LABEL_WIDTH: f32 = 145.0;
 const INTERVALS: [&str; 12] = [
     "0", "0.05", "0.1", "0.2", "0.25", "0.5", "1", "5", "10", "15", "30", "60",
 ];
@@ -54,11 +55,11 @@ impl Conv {
         ui.horizontal(|ui| {
             ui.checkbox(&mut s.interval_enabled, "Interval");
             ui.add_enabled_ui(s.interval_enabled, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut s.interval).desired_width(58.0));
+                ui.add(text_edit(ui, &mut s.interval).desired_width(edit_width(ui, &INTERVALS)));
                 egui::ComboBox::from_id_salt("interval choices")
                     .selected_text("s")
-                    .width(42.0)
-                    .height(COMBO_HEIGHT)
+                    .width(layout::combo_width(ui, &INTERVALS))
+                    .height(layout::choice_height(ui, INTERVALS.len()))
                     .show_ui(ui, |ui| {
                         for choice in INTERVALS {
                             ui.selectable_value(&mut s.interval, choice.into(), choice);
@@ -67,7 +68,7 @@ impl Conv {
             });
             ui.add_enabled_ui(false, |ui| {
                 ui.checkbox(&mut false, "Unit");
-                ui.add(egui::TextEdit::singleline(&mut "24".to_owned()).desired_width(40.0));
+                ui.add(text_edit(ui, &mut "24".to_owned()).desired_width(edit_width(ui, &["24"])));
                 ui.label("H");
             })
             .response
@@ -77,8 +78,14 @@ impl Conv {
         ui.label("RTCM, RCV RAW or RINEX OBS");
         ui.horizontal(|ui| {
             ui.add(
-                egui::TextEdit::singleline(&mut s.input)
-                    .desired_width((ui.available_width() - 220.0).max(50.0)),
+                text_edit(ui, &mut s.input).desired_width(
+                    (ui.available_width()
+                        - button_size(ui, &["..."]).x
+                        - text_width(ui, "Format", egui::TextStyle::Body)
+                        - layout::combo_width(ui, &FORMATS.map(|f| f.0))
+                        - ui.spacing().item_spacing.x * 3.0)
+                        .max(0.0),
+                ),
             );
             if ui.button("...").clicked() {
                 browse = Some((Target::Input, s.input.clone()));
@@ -86,7 +93,8 @@ impl Conv {
             ui.label("Format");
             egui::ComboBox::from_id_salt("input format")
                 .selected_text(FORMATS[s.format].0)
-                .height(COMBO_HEIGHT)
+                .width(layout::combo_width(ui, &FORMATS.map(|f| f.0)))
+                .height(layout::choice_height(ui, FORMATS.len()))
                 .show_ui(ui, |ui| {
                     for (index, (label, _)) in FORMATS.iter().enumerate() {
                         ui.selectable_value(&mut s.format, index, *label);
@@ -97,8 +105,12 @@ impl Conv {
             ui.checkbox(&mut s.directory_enabled, "Output Directory");
             ui.add_enabled_ui(s.directory_enabled, |ui| {
                 ui.add(
-                    egui::TextEdit::singleline(&mut s.directory)
-                        .desired_width((ui.available_width() - 36.0).max(0.0)),
+                    text_edit(ui, &mut s.directory).desired_width(
+                        (ui.available_width()
+                            - button_size(ui, &["..."]).x
+                            - ui.spacing().item_spacing.x)
+                            .max(0.0),
+                    ),
                 );
                 if ui.button("...").clicked() {
                     browse = Some((Target::Directory, s.directory.clone()));
@@ -118,7 +130,7 @@ impl Conv {
                     let available = s.row_available(row);
                     ui.add_enabled_ui(available, |ui| {
                         ui.add_sized(
-                            [58.0, 22.0],
+                            egui::vec2(output_label_width(ui), row_height(ui)),
                             egui::Checkbox::new(&mut s.outputs[row].enabled, *label),
                         )
                     })
@@ -129,24 +141,20 @@ impl Conv {
                         "Separate navigation outputs require RINEX 2.x; Sep NAV is unavailable"
                     });
                     let enabled = s.output_enabled(row);
-                    let width = (ui.available_width() - 36.0).max(0.0);
+                    let width = (ui.available_width()
+                        - button_size(ui, &["..."]).x
+                        - ui.spacing().item_spacing.x)
+                        .max(0.0);
                     if ui
                         .add_enabled(
                             enabled,
-                            egui::TextEdit::singleline(&mut s.outputs[row].path)
-                                .desired_width(width),
+                            text_edit(ui, &mut s.outputs[row].path).desired_width(width),
                         )
                         .changed()
                     {
                         s.outputs[row].edited = true;
                     }
-                    if ui
-                        .add_enabled(
-                            enabled,
-                            egui::Button::new("...").min_size(egui::vec2(32.0, 22.0)),
-                        )
-                        .clicked()
-                    {
+                    if ui.add_enabled(enabled, egui::Button::new("...")).clicked() {
                         browse = Some((Target::Output(row), s.outputs[row].path.clone()));
                     }
                 })
@@ -172,54 +180,55 @@ impl Conv {
         let mut ok = false;
         let mut cancel = false;
         let mut open_mask = false;
-        egui::Modal::new(egui::Id::new("conversion options")).show(ctx, |ui| {
-            let width = (ctx.content_rect().width() - 48.0).clamp(0.0, 660.0);
+        layout::modal(ctx, egui::Id::new("conversion options")).show(ctx, |ui| {
+            let width = layout::modal_size(ui).x;
             ui.set_width(width);
-            ui.set_max_height((ctx.content_rect().height() - 48.0).max(0.0));
+            ui.set_max_height(layout::modal_size(ui).y);
             ui.heading("Options");
-            egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 150.0).max(0.0)).show(ui, |ui| {
-                egui::Grid::new("options header").num_columns(2).show(ui, |ui| {
-                    left_label(ui, "RINEX Ver");
-                    ui.horizontal(|ui| {
-                        egui::ComboBox::from_id_salt("rinex version").selected_text(&draft.version).height(COMBO_HEIGHT).show_ui(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(layout::modal_body_height(ui)).show(ui, |ui| {
+                ui.vertical(|ui| {
+                    option_row(ui, "RINEX Ver", |ui| {
+                        egui::ComboBox::from_id_salt("rinex version").selected_text(&draft.version).width(layout::combo_width(ui, &VERSIONS)).height(layout::choice_height(ui, VERSIONS.len())).show_ui(ui, |ui| {
                             for version in VERSIONS { ui.selectable_value(&mut draft.version, version.into(), version); }
                         });
                         disabled_check(ui, "Sep NAV", false, "mrtk convert cannot separate RINEX 3 navigation");
-                    }); ui.end_row();
-                    left_label(ui, "Station ID");
-                    ui.horizontal(|ui| {
-                        ui.add_enabled(draft.rinex2_name, egui::TextEdit::singleline(&mut draft.station).desired_width(90.0)).on_disabled_hover_text("Station ID is passed only with RINEX2 Name");
+                    });
+                    option_row(ui, "Station ID", |ui| {
+                        ui.add_enabled(draft.rinex2_name, { let width = edit_width(ui, &["0000", &draft.station]); text_edit(ui, &mut draft.station).desired_width(width) }).on_disabled_hover_text("Station ID is passed only with RINEX2 Name");
                         ui.checkbox(&mut draft.rinex2_name, "RINEX2 Name");
-                    }); ui.end_row();
+                    });
                 });
                 ui.separator();
-                let field_width = ((width - LABEL_WIDTH - 28.0) / 3.0).max(25.0);
-                egui::Grid::new("options fields").num_columns(2).show(ui, |ui| {
-                    left_label(ui, "RunBy/Obsrv/Agency");
-                    ui.horizontal(|ui| {
-                        ui.add_enabled(false, egui::TextEdit::singleline(&mut String::new()).desired_width(field_width)).on_disabled_hover_text("mrtk convert has no RunBy argument");
+                let field_width = ((ui.available_width() - label_width(ui) - ui.spacing().item_spacing.x * 3.0) / 3.0).max(0.0);
+                ui.vertical(|ui| {
+                    option_row(ui, "RunBy/Obsrv/Agency", |ui| {
+                        ui.add_enabled(false, text_edit(ui, &mut String::new()).desired_width(field_width)).on_disabled_hover_text("mrtk convert has no RunBy argument");
                         edits(ui, &mut draft.observer, field_width);
-                    }); ui.end_row();
-                    fields(ui, "Comment 1", std::slice::from_mut(&mut draft.comments[0]), 3.0 * field_width + 8.0);
-                    fields(ui, "Comment 2", std::slice::from_mut(&mut draft.comments[1]), 3.0 * field_width + 8.0);
+                    });
+                    fields(ui, "Comment 1", std::slice::from_mut(&mut draft.comments[0]), 3.0 * field_width + ui.spacing().item_spacing.x * 2.0);
+                    fields(ui, "Comment 2", std::slice::from_mut(&mut draft.comments[1]), 3.0 * field_width + ui.spacing().item_spacing.x * 2.0);
                     fields(ui, "Marker Name/#/Type", &mut draft.marker, field_width);
                     fields(ui, "Rec #/Type/Vers", &mut draft.receiver, field_width);
                     fields(ui, "Ant #/Type", &mut draft.antenna, field_width);
-                    ui.add_enabled(false, egui::Checkbox::new(&mut false, "Approx Pos XYZ")).on_disabled_hover_text("Fixed position is unavailable: decoded station position may replace XYZ");
-                    ui.horizontal(|ui| edits(ui, &mut draft.position, field_width)); ui.end_row();
+                    ui.horizontal(|ui| {
+                        ui.allocate_ui_with_layout(egui::vec2(label_width(ui), row_height(ui)), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add_enabled(false, egui::Checkbox::new(&mut false, "Approx Pos XYZ")).on_disabled_hover_text("Fixed position is unavailable: decoded station position may replace XYZ");
+                        });
+                        edits(ui, &mut draft.position, field_width);
+                    }); ui.end_row();
                     fields(ui, "Antenna Delta H/E/N", &mut draft.delta, field_width);
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.checkbox(&mut draft.iono, "Iono Corr"); ui.checkbox(&mut draft.time_corr, "Time Corr"); ui.checkbox(&mut draft.leap_sec, "Leap Sec");
                     disabled_check(ui, "Phase Shift", false, "mrtk convert has no phase shift argument"); ui.checkbox(&mut draft.half_cycle, "Half Cyc Corr");
                 });
                 ui.label("Slash-joined fields cannot contain '/' or empty fields before nonempty fields.");
                 ui.separator();
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Observation Types");
                     for label in ["C", "L", "D", "S"] { disabled_check(ui, label, true, "All four observation types are always on in mrtk convert"); }
                     ui.label("Frequencies");
-                    egui::ComboBox::from_id_salt("frequencies").selected_text(draft.frequencies.to_string()).height(COMBO_HEIGHT).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("frequencies").selected_text(draft.frequencies.to_string()).width(layout::combo_width(ui, &["1", "2", "3", "4", "5"])).height(layout::choice_height(ui, 5)).show_ui(ui, |ui| {
                         for count in 1..=5 { ui.selectable_value(&mut draft.frequencies, count, count.to_string()); }
                     }).response.on_hover_text(FREQUENCY_HELP);
                     open_mask = ui.button("Mask...").clicked();
@@ -228,15 +237,15 @@ impl Conv {
                     ui.label("Satellite Systems");
                     ui.horizontal_wrapped(|ui| { for (checked, (label, _)) in draft.systems.iter_mut().zip(SYSTEMS) { ui.checkbox(checked, label); } });
                 });
-                egui::Grid::new("options decoder fields").num_columns(2).show(ui, |ui| {
-                    fields(ui, "Excluded Satellites", std::slice::from_mut(&mut draft.excluded), 3.0 * field_width + 8.0);
-                    fields(ui, "Receiver Options", std::slice::from_mut(&mut draft.receiver_options), 3.0 * field_width + 8.0);
-                    left_label(ui, "Time Tolerance (s)");
-                    ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut draft.tolerance).desired_width(75.0));
+                ui.vertical(|ui| {
+                    fields(ui, "Excluded Satellites", std::slice::from_mut(&mut draft.excluded), 3.0 * field_width + ui.spacing().item_spacing.x * 2.0);
+                    fields(ui, "Receiver Options", std::slice::from_mut(&mut draft.receiver_options), 3.0 * field_width + ui.spacing().item_spacing.x * 2.0);
+                    option_row(ui, "Time Tolerance (s)", |ui| {
+                        let width = edit_width(ui, &["0.005", &draft.tolerance]);
+                        ui.add(text_edit(ui, &mut draft.tolerance).desired_width(width));
                         ui.add_enabled(false, egui::Button::new("Debug: OFF")).on_disabled_hover_text("mrtk convert writes no trace file");
                         ui.add_enabled(false, egui::Button::new("FCN...")).on_disabled_hover_text("mrtk convert has no FCN argument");
-                    }); ui.end_row();
+                    });
                 });
             });
             if let Some(error) = &self.options_error { ui.colored_label(egui::Color32::DARK_RED, mrtklib_egui_supervisor::mask::mask(error, &[])); }
@@ -267,12 +276,12 @@ impl Conv {
         };
         let mut ok = false;
         let mut cancel = false;
-        egui::Modal::new(egui::Id::new("signal mask")).show(ctx, |ui| {
-            ui.set_width((ctx.content_rect().width() - 48.0).clamp(0.0, 660.0));
-            ui.set_max_height((ctx.content_rect().height() - 48.0).max(0.0));
+        layout::modal(ctx, egui::Id::new("signal mask")).show(ctx, |ui| {
+            ui.set_width(layout::modal_size(ui).x);
+            ui.set_max_height(layout::modal_size(ui).y);
             ui.heading("Signal Mask");
             egui::ScrollArea::vertical()
-                .max_height((ctx.content_rect().height() - 180.0).max(0.0))
+                .max_height(layout::modal_body_height(ui))
                 .show(ui, |ui| {
                     for (values, group) in mask.0.iter_mut().zip(&GROUPS) {
                         ui.group(|ui| {
@@ -322,8 +331,8 @@ impl Conv {
         if self.controller.close_dialog {
             let mut wait = false;
             let mut kill = false;
-            egui::Modal::new(egui::Id::new("close conversion")).show(ctx, |ui| {
-                ui.set_max_width((ctx.content_rect().width() - 48.0).clamp(0.0, 500.0));
+            layout::modal(ctx, egui::Id::new("close conversion")).show(ctx, |ui| {
+                ui.set_max_width(layout::modal_size(ui).x);
                 ui.heading("Conversion is running");
                 ui.label("Killing the conversion may leave output files incomplete.");
                 ui.horizontal(|ui| {
@@ -349,11 +358,11 @@ impl Conv {
         if let Some(pending) = &self.controller.overwrite {
             let mut overwrite = false;
             let mut cancel = false;
-            egui::Modal::new(egui::Id::new("overwrite conversion outputs")).show(ctx, |ui| {
-                ui.set_width((ctx.content_rect().width() - 48.0).clamp(0.0, 580.0));
+            layout::modal(ctx, egui::Id::new("overwrite conversion outputs")).show(ctx, |ui| {
+                ui.set_width(layout::modal_size(ui).x);
                 ui.heading("Existing output files");
                 egui::ScrollArea::vertical()
-                    .max_height((ctx.content_rect().height() - 160.0).max(0.0))
+                    .max_height(layout::modal_body_height(ui))
                     .show(ui, |ui| {
                         for path in &pending.paths {
                             ui.label(mrtklib_egui_supervisor::mask::mask(
@@ -438,12 +447,12 @@ impl Conv {
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("main form")
-                .max_height((ctx.content_rect().height() - 220.0).max(80.0))
+                .max_height((ui.available_height() - footer_height(ui)).max(row_height(ui)))
                 .show(ui, |ui| {
                     ui.add_enabled_ui(!locked, |ui| self.main_controls(ui));
                 });
             ui.separator();
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui
                     .add_enabled(!locked, egui::Button::new("Convert"))
                     .clicked()
@@ -477,7 +486,10 @@ impl Conv {
                 .on_hover_text(&view.message);
             egui::ScrollArea::vertical()
                 .id_salt("stderr")
-                .max_height(100.0)
+                .max_height(
+                    (ui.available_height() - row_height(ui) - ui.spacing().item_spacing.y * 2.0)
+                        .max(0.0),
+                )
                 .stick_to_bottom(true)
                 .show(ui, |ui| {
                     if view.dropped > 0 {
@@ -515,15 +527,17 @@ fn time(ui: &mut egui::Ui, label: &str, field: &mut TimeField) {
         ui.checkbox(&mut field.enabled, label);
         ui.add_enabled_ui(field.enabled, |ui| {
             ui.horizontal(|ui| {
+                let date_width = edit_width(ui, &["2000/00/00", &field.date]);
+                let clock_width = edit_width(ui, &["00:00:00", &field.clock]);
                 ui.add(
-                    egui::TextEdit::singleline(&mut field.date)
+                    text_edit(ui, &mut field.date)
                         .hint_text("Y/M/D")
-                        .desired_width(100.0),
+                        .desired_width(date_width),
                 );
                 ui.add(
-                    egui::TextEdit::singleline(&mut field.clock)
+                    text_edit(ui, &mut field.clock)
                         .hint_text("H:M:S")
-                        .desired_width(85.0),
+                        .desired_width(clock_width),
                 );
             })
         });
@@ -531,10 +545,10 @@ fn time(ui: &mut egui::Ui, label: &str, field: &mut TimeField) {
 }
 fn left_label(ui: &mut egui::Ui, label: &str) {
     ui.allocate_ui_with_layout(
-        egui::vec2(LABEL_WIDTH, 20.0),
+        egui::vec2(label_width(ui), row_height(ui)),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
-            ui.set_min_width(LABEL_WIDTH);
+            ui.set_min_width(label_width(ui));
             ui.label(label);
         },
     );
@@ -542,13 +556,11 @@ fn left_label(ui: &mut egui::Ui, label: &str) {
 
 fn edits(ui: &mut egui::Ui, values: &mut [String], width: f32) {
     for value in values {
-        ui.add(egui::TextEdit::singleline(value).desired_width(width));
+        ui.add(text_edit(ui, value).desired_width(width));
     }
 }
 fn fields(ui: &mut egui::Ui, label: &str, values: &mut [String], width: f32) {
-    left_label(ui, label);
-    ui.horizontal(|ui| edits(ui, values, width));
-    ui.end_row();
+    option_row(ui, label, |ui| edits(ui, values, width));
 }
 fn disabled_check(ui: &mut egui::Ui, label: &str, mut value: bool, reason: &str) {
     ui.add_enabled(false, egui::Checkbox::new(&mut value, label))
@@ -558,3 +570,71 @@ fn disabled_check(ui: &mut egui::Ui, label: &str, mut value: bool, reason: &str)
 #[cfg(test)]
 #[path = "ui_tests.rs"]
 mod tests;
+
+fn label_width(ui: &egui::Ui) -> f32 {
+    [
+        "RINEX Ver",
+        "Station ID",
+        "RunBy/Obsrv/Agency",
+        "Comment 1",
+        "Comment 2",
+        "Marker Name/#/Type",
+        "Rec #/Type/Vers",
+        "Ant #/Type",
+        "Approx Pos XYZ",
+        "Antenna Delta H/E/N",
+        "Excluded Satellites",
+        "Receiver Options",
+        "Time Tolerance (s)",
+    ]
+    .iter()
+    .map(|s| text_width(ui, s, egui::TextStyle::Body))
+    .fold(0.0, f32::max)
+        + ui.spacing().icon_width
+        + ui.spacing().icon_spacing
+}
+fn output_label_width(ui: &egui::Ui) -> f32 {
+    OUTPUTS
+        .iter()
+        .map(|(label, _, _)| text_width(ui, label, egui::TextStyle::Body))
+        .fold(0.0, f32::max)
+        + ui.spacing().icon_width
+        + ui.spacing().icon_spacing
+}
+fn footer_height(ui: &egui::Ui) -> f32 {
+    // Actions, message, a log portion, command preview and separators.
+    let actions = button_size(
+        ui,
+        &[
+            "Convert",
+            "Abort",
+            "Options...",
+            "Plot...",
+            "Process...",
+            "Exit",
+        ],
+    );
+    let width: f32 = [
+        "Convert",
+        "Abort",
+        "Options...",
+        "Plot...",
+        "Process...",
+        "Exit",
+    ]
+    .iter()
+    .map(|s| button_size(ui, &[s]).x + ui.spacing().item_spacing.x)
+    .sum();
+    let rows = (width / ui.available_width()).ceil().max(1.0);
+    actions.y * rows
+        + ui.text_style_height(&egui::TextStyle::Body)
+        + ui.text_style_height(&egui::TextStyle::Monospace) * 5.0
+        + ui.spacing().item_spacing.y * 8.0
+}
+
+fn option_row(ui: &mut egui::Ui, label: &str, fields: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        left_label(ui, label);
+        fields(ui);
+    });
+}

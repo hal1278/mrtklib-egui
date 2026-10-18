@@ -18,6 +18,14 @@ impl Fixture {
         Self { directory }
     }
     fn harness(&self) -> Harness<'static, Conv> {
+        self.scaled_harness(1.0, 1.0)
+    }
+    fn scaled_harness(&self, scale: f32, pixels: f32) -> Harness<'static, Conv> {
+        let mut h = self.raw_harness(scale, pixels);
+        h.run();
+        h
+    }
+    fn raw_harness(&self, scale: f32, pixels: f32) -> Harness<'static, Conv> {
         let settings = Settings {
             input: self
                 .directory
@@ -29,22 +37,26 @@ impl Fixture {
         };
         let app = Conv::with_controller(Controller::for_ui_tests(settings, self.directory.clone()));
         let mut styled = false;
-        let mut harness = Harness::builder()
+        Harness::builder()
             .with_max_steps(20)
+            .with_pixels_per_point(pixels)
             .with_size(egui::vec2(INITIAL_SIZE[0], INITIAL_SIZE[1]))
             .build_ui_state(
                 move |ui, app: &mut Conv| {
                     if !styled {
                         mrtklib_egui_common::setup(ui.ctx());
+                        ui.ctx().all_styles_mut(|style| {
+                            for font in style.text_styles.values_mut() {
+                                font.size *= scale;
+                            }
+                        });
                         styled = true;
                     }
                     app.update_logic(ui.ctx());
                     app.draw(ui);
                 },
                 app,
-            );
-        harness.run();
-        harness
+            )
     }
 }
 impl Drop for Fixture {
@@ -209,4 +221,60 @@ fn every_combo_can_select_its_last_item_without_scrolling() {
     click_combo(&mut h, "1");
     click(&mut h, "5");
     assert_eq!(h.state().options.as_ref().unwrap().frequencies, 5);
+}
+
+mod layout_contract {
+    use super::*;
+    include!("../../mrtklib-egui-common/src/layout_test_support.rs");
+
+    #[test]
+    fn main_and_dialogs_at_text_and_pixel_scales() {
+        for scale in [1.0, 1.6] {
+            for pixels in [1.0, 1.5] {
+                for dialog in [0, 1, 2, 3, 4] {
+                    let fixture = Fixture::new();
+                    let mut h = fixture.raw_harness(scale, pixels);
+                    match dialog {
+                        1 => h.state_mut().options = Some(ConvertOptions::default()),
+                        2 => h.state_mut().mask = Some(SignalMask::default()),
+                        3 => h.state_mut().controller.close_dialog = true,
+                        4 => {
+                            std::fs::write(
+                                fixture.directory.join("receiver_20080526.obs"),
+                                b"exists",
+                            )
+                            .unwrap();
+                            h.state_mut().controller.convert();
+                        }
+                        _ => {}
+                    }
+                    h.step();
+                    assert_widget_layout(&h, h.ctx.content_rect());
+                    h.run();
+                    assert_widget_layout(&h, h.ctx.content_rect());
+                }
+            }
+        }
+    }
+    #[test]
+    fn options_remeasure_on_first_frame_after_text_changes() {
+        let fixture = Fixture::new();
+        let mut h = fixture.harness();
+        h.state_mut().options = Some(ConvertOptions::default());
+        h.step();
+        h.run();
+        let original = h.ctx.global_style().text_styles.clone();
+        for scale in [1.6, 1.0] {
+            h.ctx.all_styles_mut(|style| {
+                style.text_styles = original.clone();
+                for font in style.text_styles.values_mut() {
+                    font.size *= scale;
+                }
+            });
+            h.step();
+            assert_widget_layout(&h, h.ctx.content_rect());
+            h.run();
+            assert_widget_layout(&h, h.ctx.content_rect());
+        }
+    }
 }

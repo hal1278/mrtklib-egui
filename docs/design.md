@@ -54,6 +54,21 @@ The toolkit is egui for now and may change.
   It does not change the Latin font.
 - If a font is not found, the applications still start and print a warning on stderr: without Tahoma, Latin text uses the built-in font; without a Japanese font, Japanese text cannot be shown.
 
+### Layout sizing
+
+All windows derive widget sizes and positions from measured text, shared style values (interaction size, spacing, button padding and font height), or their parent layout.
+Numeric size constants live only in the shared style in `mrtklib-egui-common::setup`.
+Each application's `INITIAL_SIZE` is the only per-application window-size constant and specifies its initial viewport, not a widget constraint.
+Fixed widget dimensions break when the font, text size, language or display scaling changes.
+A control that must keep its size while its label changes, such as U/Height or % Epochs/% Interval, reserves the measured width of its widest possible text with style padding.
+Measurements are recomputed before layout on every pass, including the first frame and the first frame after a text-size change.
+Dialog margins and scrolling budgets use the parent viewport, frame margins, measured heading/footer heights and shared spacing.
+Modal contents start at the parent's style-derived inset so an old cached area size cannot push growing contents outside the viewport on a text-size change.
+Toolbars keep their compact reference layout at the default style and wrap controls when their measured contents need more width.
+Custom toolbar glyphs use proportions of the allocated button rectangle, and status indicators use text height.
+These sizing rules preserve the RTKCONV and RTKPLOT control grouping, order, alignment and behaviours specified below.
+Plot data units, user-selected mark and plot-text sizes, navigation sensitivities and the reference grid's raster pattern are rendering or interaction semantics rather than widget layout dimensions.
+
 ## Relationship to MRTKLIB
 
 ### Coupling
@@ -409,7 +424,7 @@ References prefixed `rtktrace/` use the `hal1278/rtktrace` repository at commit 
   Double-click centres Gnd Trk on the clicked coordinates or centres shared time on the clicked time, keeping scale (`plotmain.cpp:1435–1459`).
 - Show Grid is a Gnd Trk-only compact toolbar icon with hover text and an accessibility label.
   It defaults ON and is persisted in Plot JSON settings; older files without the field also default ON (`BtnShowGrid`, `plotmain.cpp:921,1134–1140,2322,2370–2377`; `plotmain.dfm` around 1171).
-  It gates the entire ground-track grid, its box, labels, origin dot and the 20-pixel centre cross, including when Grid/Grid Label is OFF (`plotdraw.cpp:108–123`).
+  It gates the entire ground-track grid, its box, labels, origin dot and the style-sized centre cross (20 pixels at the default style), including when Grid/Grid Label is OFF (`plotdraw.cpp:108–123`).
   Ground track has no native outside axis ticks or titles: Grid/Label supplies its own inside labels, and all grid formats use the final plot transform and frame clipping, so resizing cannot restore hidden tick labels.
   Time plots retain their existing axes and grids independently of both ground-track controls (`plotdraw.cpp:629–635,843–849`).
 - Options' Grid/Grid Label choices are OFF, Grid, Grid/Label, Circles and Circles/Label (`plotopt.dfm:765–779`, applied at `plotopt.cpp:134`).
@@ -511,7 +526,7 @@ References prefixed `rtktrace/` use the `hal1278/rtktrace` repository at commit 
   Show Track, Fix Center/Horiz/Vert, Animate, Fit Horizontal, Fit Vertical and Center Origin are drawn from egui shapes, with their full hover text and accessibility labels.
   File paths share the remaining first-row width: directories receive a middle `...` by measured text width, retaining the full filename and the full masked path on hover.
   A filename wider than its entire allocation scrolls horizontally rather than being shortened.
-- Position’s U/Height switch has a fixed control width to keep the toolbar and panels in place and is explicitly rtktrace-derived: U is ENU about the selected origin, while Height is the epoch's absolute ellipsoidal height in metres (`rtktrace/src/full/gui.cpp:843–851`, `rtktrace/src/plot/axis.cpp:44–55`, `rtktrace/src/plot/batch.cpp:25–36`).
+- Position’s U/Height switch has a stable control width measured from both labels to keep the toolbar and panels in place and is explicitly rtktrace-derived: U is ENU about the selected origin, while Height is the epoch's absolute ellipsoidal height in metres (`rtktrace/src/full/gui.cpp:843–851`, `rtktrace/src/plot/axis.cpp:44–55`, `rtktrace/src/plot/batch.cpp:25–36`).
   Difference Height is the subtraction of the matched ellipsoidal heights (`rtktrace/src/plot/data_view.cpp:29–48`, `rtktrace/src/analysis/relative.cpp:24–25`).
   Switching fits only the third component, whose values change, and preserves shared time and East/North limits.
   Relative ENU files have no absolute height: their third series is absent in Height mode and the persistent info indicator explains why.
@@ -792,6 +807,9 @@ Conv also has an ignored `real_backend_convert_ubx` test using the same two envi
 It converts `tests/data/rtklib/rcvraw/ubx_20080526.ubx` from the supplied tree through the controller, with only OBS and NAV selected in a temporary output directory.
 It waits at most 30 s, checks exit status 0 and a nonempty OBS file, and needs no window.
 Run it with `cargo test -p mrtklib-egui-conv -- --ignored real_backend_`.
+
+Structural layout tests inspect accessibility widget rectangles for Conv main, Options, Signal Mask and confirmation dialogs, Navi main, all three Plot modes, Plot Options and information, and the Post skeleton.
+They check overlap and containment on the first frame with `step()` and after `run()`, with default and 1.6× text styles and 1.0/1.5 pixels per point.
 
 Conv's ignored `snapshot_` tests use `egui_kittest` 0.36.2 with only its `wgpu` feature and `image` PNG support.
 The harness calls the same drawing and logic methods as the native app, with the application's font/style setup and the actual initial 760 by 700 window size.

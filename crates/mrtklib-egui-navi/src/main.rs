@@ -7,13 +7,12 @@ mod view;
 
 use controller::Controller;
 use eframe::egui::{self, Color32, RichText};
+use mrtklib_egui_common::layout;
 
-/// Space kept between a modal dialog and the window edges: the popup frame's inner
-/// margin (6 px per side) plus a small gap to the window border.
-const DIALOG_MARGIN: f32 = 32.0;
+const INITIAL_SIZE: [f32; 2] = [430.0, 300.0];
 
 fn main() -> eframe::Result {
-    mrtklib_egui_common::run_with_context("mrtklib-egui-navi", [430.0, 300.0], |ctx| {
+    mrtklib_egui_common::run_with_context("mrtklib-egui-navi", INITIAL_SIZE, |ctx| {
         let ctx = ctx.clone();
         Navi {
             controller: Controller::launch(move || ctx.request_repaint()),
@@ -44,6 +43,16 @@ impl eframe::App for Navi {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.draw(ui);
+    }
+
+    fn on_exit(&mut self) {
+        self.controller.begin_exit();
+    }
+}
+
+impl Navi {
+    fn draw(&mut self, ui: &mut egui::Ui) {
         let view = self.controller.view();
         egui::CentralPanel::default().show(ui, |ui| {
             for time in &view.times {
@@ -55,15 +64,17 @@ impl eframe::App for Navi {
             }
             ui.separator();
             ui.horizontal(|ui| {
-                let (rect, _) =
-                    ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::Vec2::splat(ui.text_style_height(&egui::TextStyle::Body) * 0.75),
+                    egui::Sense::hover(),
+                );
                 ui.painter().rect_filled(rect, 0.0, color(view.indicator));
                 ui.label(&view.solution_label);
                 ui.label(RichText::new(&view.solution).color(color(view.solution_color)));
             });
             egui::Grid::new("position")
                 .num_columns(2)
-                .spacing([12.0, 2.0])
+                .spacing(ui.spacing().item_spacing)
                 .show(ui, |ui| {
                     for (label, value) in &view.rows {
                         ui.label(label);
@@ -75,7 +86,11 @@ impl eframe::App for Navi {
             ui.separator();
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled(view.action_enabled, egui::Button::new(&view.action_label))
+                    .add_enabled(
+                        view.action_enabled,
+                        egui::Button::new(&view.action_label)
+                            .min_size(layout::button_size(ui, &["Start", "Stop"])),
+                    )
                     .clicked()
                 {
                     self.controller.request(view.action);
@@ -109,12 +124,11 @@ impl eframe::App for Navi {
         if let Some(dialog) = &mut self.controller.overwrite_dialog {
             // The modal is drawn inside the compact navi window: bound it by the window,
             // wrap long paths and scroll them, so that the buttons always stay visible.
-            let window = ui.ctx().content_rect().size();
-            egui::Modal::new(egui::Id::new("overwrite outputs")).show(ui.ctx(), |ui| {
-                ui.set_max_width((window.x - DIALOG_MARGIN).clamp(0.0, 600.0));
+            layout::modal(ui.ctx(), egui::Id::new("overwrite outputs")).show(ui.ctx(), |ui| {
+                ui.set_max_width(layout::modal_size(ui).x);
                 ui.heading("Existing output files");
-                let buttons = ui.spacing().interact_size.y + 2.0 * ui.spacing().item_spacing.y;
-                let list = window.y - DIALOG_MARGIN - ui.min_rect().height() - buttons;
+                let buttons = layout::row_height(ui) + 2.0 * ui.spacing().item_spacing.y;
+                let list = layout::modal_size(ui).y - ui.min_rect().height() - buttons;
                 egui::ScrollArea::vertical()
                     .max_height(list.max(0.0))
                     .show(ui, |ui| {
@@ -140,8 +154,42 @@ impl eframe::App for Navi {
             self.controller.confirm_overwrite();
         }
     }
+}
 
-    fn on_exit(&mut self) {
-        self.controller.begin_exit();
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    include!("../../mrtklib-egui-common/src/layout_test_support.rs");
+    #[test]
+    fn window_layout_at_text_and_pixel_scales() {
+        for scale in [1.0, 1.6] {
+            for pixels in [1.0, 1.5] {
+                let mut styled = false;
+                let mut h = egui_kittest::Harness::builder()
+                    .with_size(egui::vec2(INITIAL_SIZE[0], INITIAL_SIZE[1]))
+                    .with_pixels_per_point(pixels)
+                    .build_ui_state(
+                        move |ui, app: &mut Navi| {
+                            if !styled {
+                                mrtklib_egui_common::setup(ui.ctx());
+                                ui.ctx().all_styles_mut(|style| {
+                                    for font in style.text_styles.values_mut() {
+                                        font.size *= scale;
+                                    }
+                                });
+                                styled = true;
+                            }
+                            app.draw(ui);
+                        },
+                        Navi {
+                            controller: Controller::for_ui_tests(),
+                        },
+                    );
+                h.step();
+                assert_widget_layout(&h, h.ctx.content_rect());
+                h.run();
+                assert_widget_layout(&h, h.ctx.content_rect());
+            }
+        }
     }
 }

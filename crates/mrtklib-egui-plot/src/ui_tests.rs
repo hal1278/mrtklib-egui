@@ -17,23 +17,35 @@ fn harness(plot: usize) -> Harness<'static, PlotApp> {
     harness_with_controller(controller)
 }
 fn harness_with_controller(controller: Controller) -> Harness<'static, PlotApp> {
+    scaled_harness(controller, 1.0, 1.0)
+}
+fn scaled_harness(controller: Controller, scale: f32, pixels: f32) -> Harness<'static, PlotApp> {
+    let mut h = raw_harness(controller, scale, pixels);
+    h.run();
+    h
+}
+fn raw_harness(controller: Controller, scale: f32, pixels: f32) -> Harness<'static, PlotApp> {
     let mut styled = false;
-    let mut h = Harness::builder()
+    Harness::builder()
         .with_max_steps(20)
+        .with_pixels_per_point(pixels)
         .with_size(egui::vec2(INITIAL_SIZE[0], INITIAL_SIZE[1]))
         .build_ui_state(
             move |ui, app: &mut PlotApp| {
                 if !styled {
                     mrtklib_egui_common::setup(ui.ctx());
+                    ui.ctx().all_styles_mut(|style| {
+                        for font in style.text_styles.values_mut() {
+                            font.size *= scale;
+                        }
+                    });
                     styled = true;
                 }
                 app.update_logic(ui.ctx());
                 app.draw(ui);
             },
             PlotApp::with_controller(controller),
-        );
-    h.run();
-    h
+        )
 }
 fn save(h: &mut Harness<'_, PlotApp>, name: &str) {
     let directory = std::env::var_os("MRTKLIB_EGUI_SNAPSHOT_DIR")
@@ -2050,7 +2062,9 @@ fn options_layout(h: &Harness<'_, PlotApp>) -> egui::Vec2 {
         .memory(|m| m.area_rect(egui::Id::new("plot options")))
         .unwrap();
     let tolerance = 1.0 / h.ctx.pixels_per_point();
-    let label = |text: &str| h.get(By::new().role(Role::Label).label(text)).rect();
+    let area_id = egui::Id::new("plot options").accesskit_id();
+    let nodes = h.get(By::new().predicate(|node| node.locate().0 == area_id));
+    let label = |text: &str| nodes.get(By::new().role(Role::Label).label(text)).rect();
     let columns = [
         vec!["Time Format", "Lat/Lon Format", "Show Statistics"],
         vec![
@@ -2068,7 +2082,7 @@ fn options_layout(h: &Harness<'_, PlotApp>) -> egui::Vec2 {
             "Update cycle (ms)",
         ],
     ];
-    let controls: Vec<_> = h
+    let controls: Vec<_> = nodes
         .query_all(By::new().predicate(|n| {
             matches!(
                 n.role(),
@@ -2076,7 +2090,6 @@ fn options_layout(h: &Harness<'_, PlotApp>) -> egui::Vec2 {
             )
         }))
         .map(|n| (n.accesskit_node().role(), n.rect()))
-        .filter(|(_, r)| dialog.contains(r.center()))
         .collect();
     assert_eq!(
         controls.len(),
@@ -2446,4 +2459,174 @@ fn snapshot_grid_circles() {
 #[ignore = "requires MRTKLIB_EGUI_SNAPSHOT_DIR and GPU adapter"]
 fn snapshot_grid_circles_labels() {
     snapshot_grid_format(4, "circles_labels");
+}
+
+mod layout_contract {
+    use super::*;
+    include!("../../mrtklib-egui-common/src/layout_test_support.rs");
+
+    #[test]
+    fn all_plot_windows_at_text_and_pixel_scales() {
+        for scale in [1.0, 1.6] {
+            for pixels in [1.0, 1.5] {
+                for plot in 0..3 {
+                    for dialog in [0, 1, 2] {
+                        let mut controller = Controller::fixture(crate::reader::synthetic());
+                        controller.settings.plot = plot;
+                        let mut h = raw_harness(controller, scale, pixels);
+                        h.state_mut().playback.show_track = true;
+                        match dialog {
+                            1 => h.state_mut().options = Some(Options::default()),
+                            2 => {
+                                h.state_mut().info_open = true;
+                                h.state_mut()
+                                    .errors
+                                    .push("Information window layout test".into());
+                            }
+                            _ => {}
+                        }
+                        h.step();
+                        assert_widget_layout(&h, h.ctx.content_rect());
+                        assert_panels(&h);
+                        h.run();
+                        assert_widget_layout(&h, h.ctx.content_rect());
+                        assert_panels(&h);
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn windows_remeasure_on_first_frame_after_text_changes() {
+        for dialog in [false, true] {
+            let mut h = harness(1);
+            if dialog {
+                h.state_mut().options = Some(Options::default());
+                h.step();
+                h.run();
+            }
+            let original = h.ctx.global_style().text_styles.clone();
+            for scale in [1.6, 1.0] {
+                h.ctx.all_styles_mut(|style| {
+                    style.text_styles = original.clone();
+                    for font in style.text_styles.values_mut() {
+                        font.size *= scale;
+                    }
+                });
+                h.step();
+                assert_widget_layout(&h, h.ctx.content_rect());
+                assert_panels(&h);
+                h.run();
+                assert_widget_layout(&h, h.ctx.content_rect());
+                assert_panels(&h);
+            }
+        }
+    }
+    fn assert_panels(h: &Harness<'_, PlotApp>) {
+        let panel = |name| {
+            egui::containers::panel::PanelState::load(&h.ctx, egui::Id::new(name))
+                .unwrap()
+                .outer_rect
+        };
+        let toolbar = panel("plot controls");
+        let status = panel("plot status");
+        let tolerance = 1.0 / h.ctx.pixels_per_point();
+        for label in [
+            "File",
+            "Options",
+            "1",
+            "2",
+            "1-2",
+            "Plot1",
+            "Plot2",
+            "Plot3",
+            "U",
+            "Height",
+            "All",
+            "FIX",
+            "FLOAT",
+            "SBAS",
+            "DGPS",
+            "SINGLE",
+            "PPP",
+            "Show Grid",
+            "Map",
+            "Show Track",
+            "Fix Center",
+            "Fix Horiz",
+            "Fix Vert",
+            "Animate",
+            "Fit Horizontal",
+            "Fit Vertical",
+            "Center Origin",
+            "5m...",
+        ] {
+            if let Some(node) = h.query(By::new().role(egui::accesskit::Role::Button).label(label))
+            {
+                assert!(
+                    toolbar.expand(tolerance).contains_rect(node.rect()),
+                    "{label} clipped by toolbar"
+                );
+            }
+        }
+        for label in ["% Epochs", "% Interval", "LLH", "ENU", "⚠ 1"] {
+            if let Some(node) = h.query(By::new().role(egui::accesskit::Role::Button).label(label))
+            {
+                assert!(
+                    status.expand(tolerance).contains_rect(node.rect()),
+                    "{label} clipped by status panel"
+                );
+            }
+        }
+        if let Some(node) = h.query_by_label("Time Scroll") {
+            assert!(
+                panel("time scroll")
+                    .expand(tolerance)
+                    .contains_rect(node.rect())
+            );
+        }
+    }
+
+    #[test]
+    fn changing_toggle_labels_keeps_measured_widths_and_default_toolbar_row() {
+        for scale in [1.0, 1.6] {
+            let mut controller = Controller::fixture(crate::reader::synthetic());
+            controller.settings.plot = 1;
+            let mut h = scaled_harness(controller, scale, 1.0);
+            let height = h.get_by_label("U").rect();
+            let percent = h.get_by_label("% Epochs").rect();
+            let geometry = h.state().geometry.unwrap().canvas;
+            h.get_by_label("U").click();
+            h.step();
+            h.step();
+            assert_eq!(h.get_by_label("Height").rect().width(), height.width());
+            h.run();
+            h.get_by_label("% Epochs").click();
+            h.step();
+            h.step();
+            assert_eq!(h.get_by_label("% Interval").rect().width(), percent.width());
+            h.run();
+            assert_eq!(h.state().geometry.unwrap().canvas, geometry);
+            assert_panels(&h);
+            if scale == 1.0 {
+                let y = h.get_by_label("1").rect().center().y;
+                for label in [
+                    "Plot1",
+                    "Plot2",
+                    "Plot3",
+                    "Height",
+                    "PPP",
+                    "Fit Horizontal",
+                    "Fit Vertical",
+                    "Center Origin",
+                    "5m...",
+                ] {
+                    assert!(
+                        (h.get_by_label(label).rect().center().y - y).abs() <= 1.0,
+                        "{label} wrapped at default width"
+                    );
+                }
+            }
+        }
+    }
 }

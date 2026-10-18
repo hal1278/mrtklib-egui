@@ -11,6 +11,7 @@ use crate::{
 use eframe::egui::{self, Color32};
 use egui_plot::{AxisHints, Line, LineStyle, Plot, PlotBounds, PlotPoint, Points};
 use mrtklib_egui_common::file_dialog::{FileDialog, Target};
+use mrtklib_egui_common::layout::{self, button_size, row_height, text_width};
 use mrtklib_egui_plotkit::{ecef_to_llh, enu_to_ecef, horizontal_rms, solution_style, statistics};
 use mrtklib_egui_supervisor::mask::mask;
 
@@ -346,32 +347,26 @@ impl PlotApp {
     }
     fn playback_controls(&mut self, ui: &mut egui::Ui) {
         let data = self.data_selected() && self.playback_count() > 0;
-        if ui
-            .add_enabled_ui(data, |ui| {
-                toggle_icon(ui, "Show Track", 3, self.playback.show_track)
-            })
-            .inner
-            .clicked()
-        {
+        if enabled_icon(ui, "Show Track", 3, self.playback.show_track, data).clicked() {
             self.playback.set_show_track(!self.playback.show_track);
         }
         let kind = self.controller.settings.plot;
-        ui.add_enabled_ui(data && self.playback.show_track, |ui| {
-            if kind == 0 {
-                if toggle_icon(ui, "Fix Center", 4, self.playback.fix_center).clicked() {
-                    self.playback.fix_center = !self.playback.fix_center;
-                }
-            } else {
-                if toggle_icon(ui, "Fix Horiz", 5, self.playback.fix_horizontal).clicked() {
-                    self.playback.fix_horizontal = !self.playback.fix_horizontal;
-                    self.playback.horizontal_offset = 0.0;
-                }
-                if kind == 1 && toggle_icon(ui, "Fix Vert", 6, self.playback.fix_vertical).clicked()
-                {
-                    self.playback.fix_vertical = !self.playback.fix_vertical;
-                }
+        let fixed = data && self.playback.show_track;
+        if kind == 0 {
+            if enabled_icon(ui, "Fix Center", 4, self.playback.fix_center, fixed).clicked() {
+                self.playback.fix_center = !self.playback.fix_center;
             }
-        });
+        } else {
+            if enabled_icon(ui, "Fix Horiz", 5, self.playback.fix_horizontal, fixed).clicked() {
+                self.playback.fix_horizontal = !self.playback.fix_horizontal;
+                self.playback.horizontal_offset = 0.0;
+            }
+            if kind == 1
+                && enabled_icon(ui, "Fix Vert", 6, self.playback.fix_vertical, fixed).clicked()
+            {
+                self.playback.fix_vertical = !self.playback.fix_vertical;
+            }
+        }
         if data
             && self.playback.show_track
             && toggle_icon(ui, "Animate", 7, self.playback.animating).clicked()
@@ -386,78 +381,90 @@ impl PlotApp {
             return;
         }
         // Below the toolbar, as RTKPLOT keeps it in the toolbar panel (`plotmain.dfm:1575-1697`).
-        egui::Panel::top("time scroll").show(ui, |ui| {
-            let slot = self.controller.selection.primary();
-            ui.horizontal(|ui| {
-                if ui
-                    .small_button("◀")
-                    .on_hover_text("Previous epoch")
-                    .clicked()
-                {
-                    self.playback.indices[slot] = self.playback.indices[slot].saturating_sub(1);
-                }
-                let width = (ui.available_width() - 30.0).max(20.0);
-                let (rect, response) =
-                    ui.allocate_exact_size(egui::vec2(width, 17.0), egui::Sense::click_and_drag());
-                let thumb_width = 17.0_f32.min(width);
-                let travel = width - thumb_width;
-                let fraction =
-                    self.playback.indices[slot] as f32 / count.saturating_sub(1).max(1) as f32;
-                let thumb = egui::Rect::from_min_size(
-                    rect.min + egui::vec2(fraction * travel, 0.0),
-                    egui::vec2(thumb_width, rect.height()),
-                );
-                let painter = ui.painter();
-                painter.rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
-                painter.rect_filled(thumb, 1.0, ui.visuals().widgets.inactive.bg_fill);
-                painter.rect_stroke(
-                    thumb,
-                    1.0,
-                    ui.visuals().widgets.inactive.bg_stroke,
-                    egui::StrokeKind::Inside,
-                );
-                response.widget_info(|| {
-                    egui::WidgetInfo::slider(
-                        ui.is_enabled(),
-                        self.playback.indices[slot] as f64,
-                        "Time Scroll",
-                    )
-                });
-                if ui.input(|i| i.pointer.primary_pressed())
-                    && response.contains_pointer()
-                    && let Some(pos) = response.interact_pointer_pos()
-                    && thumb.contains(pos)
-                {
-                    self.scroll_drag_offset = Some(pos.x - thumb.left());
-                }
-                if response.dragged()
-                    && let Some(offset) = self.scroll_drag_offset
-                    && let Some(pos) = response.interact_pointer_pos()
-                {
-                    self.playback.indices[slot] =
-                        (((pos.x - rect.left() - offset) / travel.max(1.0)).clamp(0.0, 1.0)
-                            * count.saturating_sub(1) as f32)
-                            .round() as usize;
-                } else if response.clicked()
-                    && let Some(pos) = response.interact_pointer_pos()
-                {
-                    if pos.x < thumb.left() {
-                        self.playback.indices[slot] =
-                            self.playback.indices[slot].saturating_sub(10);
-                    } else if pos.x > thumb.right() {
-                        self.playback.indices[slot] = self.playback.indices[slot]
-                            .saturating_add(10)
-                            .min(count - 1);
+        egui::Panel::top("time scroll")
+            .exact_size(row_height(ui) + panel_margin(ui).y)
+            .show(ui, |ui| {
+                let slot = self.controller.selection.primary();
+                ui.horizontal(|ui| {
+                    if ui
+                        .small_button("◀")
+                        .on_hover_text("Previous epoch")
+                        .clicked()
+                    {
+                        self.playback.indices[slot] = self.playback.indices[slot].saturating_sub(1);
                     }
-                }
-                if !ui.input(|i| i.pointer.primary_down()) {
-                    self.scroll_drag_offset = None;
-                }
-                if ui.small_button("▶").on_hover_text("Next epoch").clicked() {
-                    self.playback.indices[slot] = (self.playback.indices[slot] + 1).min(count - 1);
-                }
+                    let width = (ui.available_width()
+                        - button_size(ui, &["▶"]).x
+                        - ui.spacing().item_spacing.x)
+                        .max(0.0);
+                    let (rect, response) = ui.allocate_exact_size(
+                        egui::vec2(width, row_height(ui)),
+                        egui::Sense::click_and_drag(),
+                    );
+                    let thumb_width = rect.height().min(width);
+                    let travel = width - thumb_width;
+                    let fraction =
+                        self.playback.indices[slot] as f32 / count.saturating_sub(1).max(1) as f32;
+                    let thumb = egui::Rect::from_min_size(
+                        rect.min + egui::vec2(fraction * travel, 0.0),
+                        egui::vec2(thumb_width, rect.height()),
+                    );
+                    let painter = ui.painter();
+                    painter.rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
+                    painter.rect_filled(
+                        thumb,
+                        ui.visuals().widgets.inactive.corner_radius,
+                        ui.visuals().widgets.inactive.bg_fill,
+                    );
+                    painter.rect_stroke(
+                        thumb,
+                        1.0,
+                        ui.visuals().widgets.inactive.bg_stroke,
+                        egui::StrokeKind::Inside,
+                    );
+                    response.widget_info(|| {
+                        egui::WidgetInfo::slider(
+                            ui.is_enabled(),
+                            self.playback.indices[slot] as f64,
+                            "Time Scroll",
+                        )
+                    });
+                    if ui.input(|i| i.pointer.primary_pressed())
+                        && response.contains_pointer()
+                        && let Some(pos) = response.interact_pointer_pos()
+                        && thumb.contains(pos)
+                    {
+                        self.scroll_drag_offset = Some(pos.x - thumb.left());
+                    }
+                    if response.dragged()
+                        && let Some(offset) = self.scroll_drag_offset
+                        && let Some(pos) = response.interact_pointer_pos()
+                    {
+                        self.playback.indices[slot] =
+                            (((pos.x - rect.left() - offset) / travel.max(1.0)).clamp(0.0, 1.0)
+                                * count.saturating_sub(1) as f32)
+                                .round() as usize;
+                    } else if response.clicked()
+                        && let Some(pos) = response.interact_pointer_pos()
+                    {
+                        if pos.x < thumb.left() {
+                            self.playback.indices[slot] =
+                                self.playback.indices[slot].saturating_sub(10);
+                        } else if pos.x > thumb.right() {
+                            self.playback.indices[slot] = self.playback.indices[slot]
+                                .saturating_add(10)
+                                .min(count - 1);
+                        }
+                    }
+                    if !ui.input(|i| i.pointer.primary_down()) {
+                        self.scroll_drag_offset = None;
+                    }
+                    if ui.small_button("▶").on_hover_text("Next epoch").clicked() {
+                        self.playback.indices[slot] =
+                            (self.playback.indices[slot] + 1).min(count - 1);
+                    }
+                });
             });
-        });
         self.sync_selection();
     }
     fn time_extent(&self) -> Option<Range> {
@@ -760,6 +767,73 @@ impl PlotApp {
             self.drag = None;
         }
     }
+    fn controls_height(&self, ui: &egui::Ui) -> f32 {
+        let kind = self.controller.settings.plot;
+        let mut widths = vec![layout::combo_width(ui, &[PLOTS[kind]])];
+        widths.extend(["1", "2", "1-2"].map(|s| button_size(ui, &[s]).x));
+        if kind != 0 {
+            widths.extend(["Plot1", "Plot2", "Plot3"].map(|s| button_size(ui, &[s]).x));
+        }
+        if kind == 1 {
+            widths.push(button_size(ui, &["U", "Height"]).x);
+        }
+        widths.push(button_size(ui, &["All"]).x);
+        for (i, label) in ["FIX", "FLOAT", "SBAS", "DGPS", "SINGLE", "PPP"]
+            .iter()
+            .enumerate()
+        {
+            if self
+                .controller
+                .samples
+                .iter()
+                .any(|s| usize::from(s.quality) == i + 1)
+                || self.present_quality(i + 1)
+            {
+                widths.push(button_size(ui, &[label]).x);
+            }
+        }
+        if kind == 0 {
+            widths.push(row_height(ui)); // Show Grid
+            widths.push(button_size(ui, &["Map"]).x);
+        }
+        widths.push(row_height(ui)); // Show Track
+        widths.push(row_height(ui)); // Fix Center or Horiz
+        if kind == 1 {
+            widths.push(row_height(ui));
+        } // Fix Vert
+        if self.data_selected() && self.playback_count() > 0 && self.playback.show_track {
+            widths.push(row_height(ui)); // Animate
+        }
+        widths.push(row_height(ui)); // Fit Horizontal
+        if kind != 2 {
+            widths.push(row_height(ui));
+        } // Fit Vertical
+        widths.push(row_height(ui)); // Center Origin
+        widths.push(
+            button_size(
+                ui,
+                &[&format!(
+                    "{}...",
+                    origin_range_label(self.controller.settings.options.y_range)
+                )],
+            )
+            .x,
+        );
+        let available = ui.available_width() - panel_margin(ui).x;
+        let mut rows = 1;
+        let mut used = 0.0;
+        for width in widths {
+            if used > 0.0 && used + width > available {
+                rows += 1;
+                used = 0.0;
+            }
+            used += width + ui.spacing().item_spacing.x;
+        }
+        // Menu/path row followed by the wrapped control rows.
+        (rows + 1) as f32 * row_height(ui)
+            + rows as f32 * ui.spacing().item_spacing.y
+            + panel_margin(ui).y
+    }
     fn controls(&mut self, ui: &mut egui::Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
@@ -833,7 +907,7 @@ impl PlotApp {
                 ui.horizontal(|ui| {
                     for (slot, path) in paths {
                         ui.allocate_ui_with_layout(
-                            egui::vec2(width, 22.0),
+                            egui::vec2(width, row_height(ui)),
                             egui::Layout::right_to_left(egui::Align::Center),
                             |ui| {
                                 self.rate_control(ui, slot);
@@ -847,7 +921,7 @@ impl PlotApp {
                                 };
                                 let text = summary::elide_path(
                                     &full,
-                                    ui.available_width() - 25.0,
+                                    ui.available_width() - measure(&format!("[{}] ", slot + 1)),
                                     measure,
                                 );
                                 egui::ScrollArea::horizontal()
@@ -865,8 +939,7 @@ impl PlotApp {
                 });
             }
         });
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
+        ui.horizontal_wrapped(|ui| {
             let before = self.controller.settings.clone();
             combo(ui, "plot type", &mut self.controller.settings.plot, &PLOTS);
             for (button, label) in ["1", "2", "1-2"].iter().enumerate() {
@@ -897,7 +970,7 @@ impl PlotApp {
             if self.controller.settings.plot == 1
                 && ui
                     .add_sized(
-                        [60.0, ui.spacing().interact_size.y],
+                        button_size(ui, &["U", "Height"]),
                         egui::Button::new(if self.controller.settings.height {
                             "Height"
                         } else {
@@ -983,23 +1056,28 @@ impl PlotApp {
                 self.viewport
                     .fit_range(self.controller.settings.plot, &self.controller.samples);
             }
-            if ui
-                .add_enabled_ui(self.controller.settings.plot != 2, |ui| {
-                    icon_button(ui, "Center Origin", 2)
-                })
-                .inner
-                .clicked()
+            if enabled_icon(
+                ui,
+                "Center Origin",
+                2,
+                false,
+                self.controller.settings.plot != 2,
+            )
+            .clicked()
             {
                 self.viewport.center_origin(
                     self.controller.settings.plot,
                     self.controller.settings.options.y_range,
                 );
             }
-            ui.add_enabled_ui(self.controller.settings.plot != 2, |ui| {
+            {
                 let range = self.controller.settings.options.y_range;
                 let text = origin_range_label(range);
                 let button = ui
-                    .add(egui::Button::new(format!("{text}...")))
+                    .add_enabled(
+                        self.controller.settings.plot != 2,
+                        egui::Button::new(format!("{text}...")),
+                    )
                     .on_hover_text("Center Origin range");
                 // A plain popup has no ScrollArea: RTKPLOT shows the entire list.
                 egui::Popup::menu(&button)
@@ -1015,7 +1093,7 @@ impl PlotApp {
                             }
                         });
                     });
-            });
+            }
             if before != self.controller.settings {
                 if before.qualities != self.controller.settings.qualities
                     || before.height != self.controller.settings.height
@@ -1080,11 +1158,9 @@ impl PlotApp {
                 ui.label(format!("Solution-{} sample rate", slot + 1));
                 ui.horizontal(|ui| {
                     let label = ui.label("Hz");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.rate_drafts[slot])
-                            .desired_width(100.0),
-                    )
-                    .labelled_by(label.id);
+                    let width = layout::edit_width(ui, &["100.000", &self.rate_drafts[slot]]);
+                    ui.add(layout::text_edit(ui, &mut self.rate_drafts[slot]).desired_width(width))
+                        .labelled_by(label.id);
                 });
                 let hz = self.rate_drafts[slot]
                     .parse::<f64>()
@@ -1122,7 +1198,7 @@ impl PlotApp {
         };
         let mut ok = false;
         let mut cancel = false;
-        egui::Modal::new(egui::Id::new("plot options")).show(ctx, |ui| {
+        layout::modal(ctx, egui::Id::new("plot options")).show(ctx, |ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             let text_height = ui
                 .text_style_height(&egui::TextStyle::Body)
@@ -1575,7 +1651,7 @@ impl PlotApp {
         let items = self.info_items();
         egui::Window::new("Plot information")
             .open(&mut self.info_open)
-            .default_width(600.0)
+            .default_width(ctx.content_rect().width() / 2.0)
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     if items.is_empty() {
@@ -1650,8 +1726,10 @@ impl PlotApp {
             ui.label("Enable Plot1, Plot2 or Plot3 to show a component");
             return;
         }
-        let height =
-            ((ui.available_height() - 6.0 * panels.len() as f32) / panels.len() as f32).max(50.0);
+        let height = ((ui.available_height()
+            - ui.spacing().item_spacing.y * panels.len().saturating_sub(1) as f32)
+            / panels.len() as f32)
+            .max(row_height(ui));
         self.mouse(ui);
         if kind != 0 {
             self.follow_epoch();
@@ -1706,6 +1784,7 @@ impl PlotApp {
         } else {
             ["NSat", "Age (s)", "AR ratio"][component]
         };
+        let axis_spacing = ui.text_style_height(&egui::TextStyle::Small) * 3.0;
         let mut plot = Plot::new(("solution plot", kind, component))
             .height(height)
             .show_background(true)
@@ -1717,12 +1796,16 @@ impl PlotApp {
             .allow_boxed_zoom(false)
             .allow_double_click_reset(false)
             .auto_bounds(false)
-            .grid_spacing(30.0..=30.0)
-            .custom_x_axes(vec![AxisHints::new_x().label_spacing(0.0..=30.0)])
+            .grid_spacing(axis_spacing..=axis_spacing)
+            .custom_x_axes(vec![AxisHints::new_x().label_spacing(0.0..=axis_spacing)])
             .custom_y_axes(vec![
                 AxisHints::new_y()
-                    .min_thickness(55.0)
-                    .label_spacing(0.0..=30.0),
+                    .min_thickness(
+                        text_width(ui, "-000.0", egui::TextStyle::Small)
+                            + ui.text_style_height(&egui::TextStyle::Body)
+                            + ui.spacing().item_spacing.x * 2.0,
+                    )
+                    .label_spacing(0.0..=axis_spacing),
             ])
             .x_grid_spacer(move |input| grid::axis_marks(input, kind != 0 && !o.week_time, true))
             .y_grid_spacer(move |input| grid::axis_marks(input, false, kind == 0))
@@ -1753,6 +1836,8 @@ impl PlotApp {
         let show_grid = kind != 0 || self.controller.settings.show_grid;
         let tiles = &mut self.tiles;
         let viewport = &mut self.viewport;
+        let selected_radius = (o.mark_size as f32 / 2.0 + ui.spacing().item_spacing.y)
+            .max(ui.spacing().item_spacing.x);
         let response = ui
             .scope(|ui| {
                 if kind == 0 {
@@ -1854,7 +1939,7 @@ impl PlotApp {
                         }
                         pui.points(
                             Points::new("selected epoch", vec![coordinates(s, kind, component)])
-                                .radius((o.mark_size as f32 / 2.0 + 3.0).max(4.0))
+                                .radius(selected_radius)
                                 .filled(false)
                                 .color(Color32::BLACK),
                         );
@@ -1871,8 +1956,8 @@ impl PlotApp {
                 Color32::BLACK,
             );
             let rect = egui::Rect::from_min_size(
-                rect.right_bottom() - galley.size() - egui::vec2(6.0, 6.0),
-                galley.size() + egui::vec2(4.0, 4.0),
+                rect.right_bottom() - galley.size() - ui.spacing().item_spacing * 2.0,
+                galley.size() + ui.spacing().item_spacing,
             );
             ui.painter()
                 .with_clip_rect(*response.transform.frame())
@@ -1957,7 +2042,7 @@ impl PlotApp {
             let overlay = overlays.join("\n\n");
             let rect = response.transform.frame();
             ui.painter().text(
-                rect.left_top() + egui::vec2(8.0, 6.0),
+                rect.left_top() + ui.spacing().item_spacing * 2.0,
                 egui::Align2::LEFT_TOP,
                 overlay,
                 egui::FontId::monospace(o.statistics_size),
@@ -1967,106 +2052,131 @@ impl PlotApp {
         *response.transform.frame()
     }
     fn draw(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::top("plot controls").show(ui, |ui| self.controls(ui));
+        egui::Panel::top("plot controls")
+            .exact_size(self.controls_height(ui))
+            .show(ui, |ui| self.controls(ui));
         self.time_scroll(ui);
         self.remember_error();
-        egui::Panel::bottom("plot status").show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                let controls = 105.0 + ui.spacing().item_spacing.x;
-                self.status_width = (ui.available_width() - controls).max(1.0);
-                self.status_measure = Some((
-                    ui.painter().clone(),
-                    egui::TextStyle::Body.resolve(ui.style()),
-                ));
-                let (cursor_text, _) = self.cursor_status(self.hovered);
-                // A hovered epoch decides; otherwise the last decision is kept, so the button
-                // stays while the pointer moves to it. Without one (start, resize, new samples)
-                // the selected or first epoch decides.
-                let key = (self.status_width, self.revision);
-                if self.hovered.is_some() {
-                    let both = self.cursor_status(self.hovered).1;
-                    self.coordinate_fit = Some((key.0, key.1, both));
-                } else if self.coordinate_fit.is_none_or(|(w, r, _)| (w, r) != key) {
-                    let representative = self
-                        .selected
-                        .or_else(|| self.controller.samples.first().map(|s| (s.source, s.index)));
-                    let both = self.cursor_status(representative).1;
-                    self.coordinate_fit = Some((key.0, key.1, both));
-                }
-                let both_shown = self.coordinate_fit.is_some_and(|(_, _, both)| both);
-                ui.allocate_ui_with_layout(
-                    egui::vec2(self.status_width, 0.0),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.set_min_width(self.status_width);
-                        egui::ScrollArea::horizontal()
-                            .id_salt("status text")
-                            .show(ui, |ui| {
-                                for line in self.summary().lines() {
-                                    ui.add(egui::Label::new(line).extend());
-                                }
-                                ui.add(egui::Label::new(cursor_text).extend());
-                                if self.controller.loading {
-                                    ui.label("Loading solution...");
-                                }
-                            });
-                    },
-                );
-                ui.vertical(|ui| {
-                    let label = if self.controller.settings.interval_percentages {
-                        "% Interval"
+        let lines = self.summary().lines().count() + 1 + usize::from(self.controller.loading);
+        let text_height = lines as f32
+            * (ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y);
+        let buttons_height = row_height(ui) * 2.0 + ui.spacing().item_spacing.y;
+        let status_height = text_height.max(buttons_height)
+            + panel_margin(ui).y
+            + ui.spacing().scroll.floating_allocated_width;
+        egui::Panel::bottom("plot status")
+            .exact_size(status_height)
+            .show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    let items = self.info_items();
+                    let percent_size = button_size(ui, &["% Interval", "% Epochs"]);
+                    let coordinate_size = button_size(ui, &["LLH", "ENU"]);
+                    let info_width = if items.is_empty() {
+                        0.0
                     } else {
-                        "% Epochs"
+                        button_size(ui, &[&format!("⚠ {}", items.len())]).x
+                            + ui.spacing().item_spacing.x
                     };
-                    if ui
-                        .add_sized(
-                            [90.0, ui.spacing().interact_size.y],
-                            egui::Button::new(label),
-                        )
-                        .on_hover_text("Quality percentages: whole data interval / epochs present")
-                        .clicked()
-                    {
-                        self.controller.settings.interval_percentages =
-                            !self.controller.settings.interval_percentages;
-                        self.controller.persist();
+                    let controls = percent_size.x.max(coordinate_size.x + info_width)
+                        + ui.spacing().item_spacing.x;
+                    self.status_width = (ui.available_width() - controls).max(1.0);
+                    self.status_measure = Some((
+                        ui.painter().clone(),
+                        egui::TextStyle::Body.resolve(ui.style()),
+                    ));
+                    let (cursor_text, _) = self.cursor_status(self.hovered);
+                    // A hovered epoch decides; otherwise the last decision is kept, so the button
+                    // stays while the pointer moves to it. Without one (start, resize, new samples)
+                    // the selected or first epoch decides.
+                    let key = (self.status_width, self.revision);
+                    if self.hovered.is_some() {
+                        let both = self.cursor_status(self.hovered).1;
+                        self.coordinate_fit = Some((key.0, key.1, both));
+                    } else if self.coordinate_fit.is_none_or(|(w, r, _)| (w, r) != key) {
+                        let representative = self.selected.or_else(|| {
+                            self.controller.samples.first().map(|s| (s.source, s.index))
+                        });
+                        let both = self.cursor_status(representative).1;
+                        self.coordinate_fit = Some((key.0, key.1, both));
                     }
-                    ui.horizontal(|ui| {
-                        // Hidden while both fit. The fit test uses the text column only,
-                        // whose width this button column does not change.
-                        if self.controller.settings.plot != 2
-                            && !both_shown
-                            && ui
-                                .button(if self.controller.settings.cursor_llh {
-                                    "LLH"
-                                } else {
-                                    "ENU"
-                                })
-                                .on_hover_text("Cursor coordinates when both do not fit")
-                                .clicked()
+                    let both_shown = self.coordinate_fit.is_some_and(|(_, _, both)| both);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(self.status_width, 0.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_min_width(self.status_width);
+                            egui::ScrollArea::horizontal()
+                                .id_salt("status text")
+                                .show(ui, |ui| {
+                                    for line in self.summary().lines() {
+                                        ui.add(egui::Label::new(line).extend());
+                                    }
+                                    ui.add(egui::Label::new(cursor_text).extend());
+                                    if self.controller.loading {
+                                        ui.label("Loading solution...");
+                                    }
+                                });
+                        },
+                    );
+                    ui.vertical(|ui| {
+                        let label = if self.controller.settings.interval_percentages {
+                            "% Interval"
+                        } else {
+                            "% Epochs"
+                        };
+                        if ui
+                            .add_sized(percent_size, egui::Button::new(label))
+                            .on_hover_text(
+                                "Quality percentages: whole data interval / epochs present",
+                            )
+                            .clicked()
                         {
-                            self.controller.settings.cursor_llh =
-                                !self.controller.settings.cursor_llh;
+                            self.controller.settings.interval_percentages =
+                                !self.controller.settings.interval_percentages;
                             self.controller.persist();
                         }
-                        let items = self.info_items();
-                        if !items.is_empty()
-                            && ui
-                                .button(egui::RichText::new(format!("⚠ {}", items.len())).color(
-                                    if items.iter().any(|(e, _)| *e) {
-                                        Color32::RED
-                                    } else {
-                                        ui.visuals().text_color()
-                                    },
-                                ))
-                                .on_hover_text("Plot information")
-                                .clicked()
-                        {
-                            self.info_open = true;
-                        }
+                        ui.horizontal(|ui| {
+                            // Hidden while both fit. The fit test uses the text column only,
+                            // whose width this button column does not change.
+                            if self.controller.settings.plot != 2
+                                && !both_shown
+                                && ui
+                                    .add_sized(
+                                        coordinate_size,
+                                        egui::Button::new(if self.controller.settings.cursor_llh {
+                                            "LLH"
+                                        } else {
+                                            "ENU"
+                                        }),
+                                    )
+                                    .on_hover_text("Cursor coordinates when both do not fit")
+                                    .clicked()
+                            {
+                                self.controller.settings.cursor_llh =
+                                    !self.controller.settings.cursor_llh;
+                                self.controller.persist();
+                            }
+                            let items = self.info_items();
+                            if !items.is_empty()
+                                && ui
+                                    .button(
+                                        egui::RichText::new(format!("⚠ {}", items.len())).color(
+                                            if items.iter().any(|(e, _)| *e) {
+                                                Color32::RED
+                                            } else {
+                                                ui.visuals().text_color()
+                                            },
+                                        ),
+                                    )
+                                    .on_hover_text("Plot information")
+                                    .clicked()
+                            {
+                                self.info_open = true;
+                            }
+                        });
                     });
                 });
             });
-        });
         let previous_hover = self.hovered;
         self.hovered = None;
         let previous_cursor = self.cursor;
@@ -2097,57 +2207,63 @@ fn icon_button(ui: &mut egui::Ui, label: &str, kind: usize) -> egui::Response {
     toggle_icon(ui, label, kind, false)
 }
 fn toggle_icon(ui: &mut egui::Ui, label: &str, kind: usize, selected: bool) -> egui::Response {
-    let response = ui.add(
+    enabled_icon(ui, label, kind, selected, true)
+}
+fn enabled_icon(
+    ui: &mut egui::Ui,
+    label: &str,
+    kind: usize,
+    selected: bool,
+    enabled: bool,
+) -> egui::Response {
+    let response = ui.add_enabled(
+        enabled,
         egui::Button::new("")
             .selected(selected)
-            .min_size(egui::vec2(25.0, 22.0)),
+            .min_size(egui::Vec2::splat(row_height(ui))),
     );
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), label)
     });
     let painter = ui.painter();
     let center = response.rect.center();
-    let stroke = egui::Stroke::new(1.2, ui.visuals().text_color());
+    let unit = response.rect.width().min(response.rect.height()) / 2.0;
+    let glyph = |x: f32, y: f32| egui::vec2(x, y) * unit;
+    let stroke = egui::Stroke::new(unit * 0.1, ui.visuals().text_color());
     if kind >= 3 {
         match kind {
             3 | 4 => {
-                painter.circle_stroke(center, 4.0, stroke);
+                painter.circle_stroke(center, unit * 0.36, stroke);
                 if kind == 4 {
-                    for axis in [egui::vec2(7.0, 0.0), egui::vec2(0.0, 7.0)] {
+                    for axis in [glyph(0.65, 0.0), glyph(0.0, 0.65)] {
                         painter.line_segment([center - axis, center + axis], stroke);
                     }
                 } else {
-                    painter.circle_filled(center, 1.5, stroke.color);
+                    painter.circle_filled(center, unit * 0.14, stroke.color);
                 }
             }
             5 | 6 => {
                 let axis = if kind == 5 {
-                    egui::vec2(7.0, 0.0)
+                    glyph(0.65, 0.0)
                 } else {
-                    egui::vec2(0.0, 7.0)
+                    glyph(0.0, 0.65)
                 };
                 painter.line_segment([center - axis, center + axis], stroke);
                 painter.rect_stroke(
-                    egui::Rect::from_center_size(center, egui::vec2(6.0, 6.0)),
+                    egui::Rect::from_center_size(center, glyph(0.55, 0.55)),
                     0.0,
                     stroke,
                     egui::StrokeKind::Middle,
                 );
             }
             8 => {
-                for offset in [-6.0, 0.0, 6.0] {
+                for offset in [-0.55, 0.0, 0.55] {
                     painter.line_segment(
-                        [
-                            center + egui::vec2(offset, -6.0),
-                            center + egui::vec2(offset, 6.0),
-                        ],
+                        [center + glyph(offset, -0.55), center + glyph(offset, 0.55)],
                         stroke,
                     );
                     painter.line_segment(
-                        [
-                            center + egui::vec2(-6.0, offset),
-                            center + egui::vec2(6.0, offset),
-                        ],
+                        [center + glyph(-0.55, offset), center + glyph(0.55, offset)],
                         stroke,
                     );
                 }
@@ -2155,16 +2271,16 @@ fn toggle_icon(ui: &mut egui::Ui, label: &str, kind: usize, selected: bool) -> e
             _ => {
                 if selected {
                     painter.rect_filled(
-                        egui::Rect::from_center_size(center, egui::vec2(8.0, 8.0)),
+                        egui::Rect::from_center_size(center, glyph(0.75, 0.75)),
                         0.0,
                         stroke.color,
                     );
                 } else {
                     painter.add(egui::Shape::convex_polygon(
                         vec![
-                            center + egui::vec2(-4.0, -6.0),
-                            center + egui::vec2(-4.0, 6.0),
-                            center + egui::vec2(6.0, 0.0),
+                            center + glyph(-0.36, -0.55),
+                            center + glyph(-0.36, 0.55),
+                            center + glyph(0.55, 0.0),
                         ],
                         stroke.color,
                         stroke,
@@ -2175,18 +2291,18 @@ fn toggle_icon(ui: &mut egui::Ui, label: &str, kind: usize, selected: bool) -> e
         return response.on_hover_text(label);
     }
     let axis = if kind == 1 {
-        egui::vec2(0.0, 7.0)
+        glyph(0.0, 0.65)
     } else {
-        egui::vec2(7.0, 0.0)
+        glyph(0.65, 0.0)
     };
-    let side = egui::vec2(-axis.y, axis.x) * 0.45;
+    let side = glyph(-axis.y, axis.x) * 0.45;
     painter.line_segment([center - axis, center + axis], stroke);
     if kind == 2 {
         painter.line_segment(
-            [center - egui::vec2(0.0, 7.0), center + egui::vec2(0.0, 7.0)],
+            [center - glyph(0.0, 0.65), center + glyph(0.0, 0.65)],
             stroke,
         );
-        painter.circle_stroke(center, 3.5, stroke);
+        painter.circle_stroke(center, unit * 0.32, stroke);
     } else {
         for sign in [-1.0, 1.0] {
             let tip = center + axis * sign;
@@ -2472,4 +2588,10 @@ mod tests;
 /// Name of the displayed time system (data are held in GPST).
 fn time_label(o: &crate::settings::Options) -> &'static str {
     if o.utc && !o.week_time { "UTC" } else { "GPST" }
+}
+
+fn panel_margin(ui: &egui::Ui) -> egui::Vec2 {
+    let mut margin = egui::Frame::side_top_panel(ui.style()).total_margin().sum();
+    margin.y += ui.visuals().widgets.noninteractive.bg_stroke.width.round();
+    margin
 }

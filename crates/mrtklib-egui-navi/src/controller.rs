@@ -58,6 +58,11 @@ impl OverwriteDialog {
 }
 
 impl Controller {
+    #[cfg(test)]
+    pub(crate) fn for_ui_tests() -> Self {
+        Self::launch_command(Err("UI test: backend unavailable".into()), || {})
+    }
+
     pub(crate) fn launch(notify: impl Fn() + Send + Sync + 'static) -> Self {
         Self::launch_command(program::command_line(), notify)
     }

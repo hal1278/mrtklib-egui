@@ -2,6 +2,7 @@
 
 pub mod file_dialog;
 mod font;
+pub mod layout;
 pub mod logging;
 pub mod paths;
 
