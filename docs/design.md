@@ -69,8 +69,8 @@ Dialog bodies retain their measured row and column geometry at every parent size
 The body scrolls on both axes when capped, including its validation message, while the heading and action buttons remain visible.
 This follows RTKPLOT and RTKCONV: reducing the parent must not rearrange their fixed dialog forms.
 The centred area is repainted until its measured content size and placement settle; while it grows, its viewport budget also respects the current distance to the parent's far edges.
-Plot's main toolbar keeps its compact reference layout at the default style and wraps controls when its measured contents need more width.
-Other main rows and dialog rows do not wrap; long display text scrolls or truncates as specified in each contract below.
+Plot's main toolbar keeps its compact reference layout at the default style and wraps controls when its measured contents need more width; Conv's command preview also wraps to its available width.
+These are the two wrapping main-window elements; other main rows and all dialog rows do not wrap, and long display text scrolls or truncates as specified in each contract below.
 Every application measures its native minimum inner size after fonts are set, publishes it with `ViewportCommand::MinInnerSize` on the first drawing pass, and republishes when the measurement, text styles or pixels per point change.
 An undersized viewport also receives `InnerSize` once per new minimum to grow to it, including after a text-size increase.
 Without it, the operating system would apply the new minimum only on the next manual resize, leaving controls hidden until then.
@@ -88,9 +88,11 @@ Combo height counts one measured interaction row and one shared gap per choice.
 The modal body budget subtracts the actual heading already drawn, one measured footer row and the two gaps between heading, body and footer.
 Validation is the last line of the scrolling body, with no reserved empty line when no error exists.
 Main-window minimum factors count text lines, visible panels, padding edges and gaps, rather than imposing pixel dimensions.
-Conv retains its complete form and fixed action row plus a message line, four log lines and a command-preview line.
+Conv retains its complete form and fixed action row plus a message line, four log lines and one visible command-preview line in its native minimum.
+The full preview is measured at the available width on every pass before laying out the log and preview; it takes its wrapped height when that fits, then scrolls vertically when it cannot fit after the log budget.
 Its form viewport subtracts the measured action row, message, log and preview budget, three separator extents and their intervening gaps from the available height; galley measurements include extra text-line spacing and scroll-style margins.
-The factors count four log lines, three gaps between those lines, seven gaps between the eight main items, and three separators; horizontal scrollbar allocation is also reserved for the log and preview.
+The factors count four log lines, three gaps between those lines, seven gaps between the eight main items, and three separators; horizontal scrollbar allocation is also reserved for the log.
+The preview reserves no horizontal scrollbar; a needed vertical scrollbar has its style-derived width deducted before measuring its wrapped text again.
 Navi retains its display and actions plus three status lines.
 Plot retains three Body lines inside each active plot panel and enough width for a measured timestamp and numeric-axis label.
 For time plots, the axis budget adds a Body line for ticks, a Body line for the axis title, egui_plot's quarter-line gap between them, and two shared gaps; the 2.25 factor is this count of font heights, not a point size.
@@ -119,14 +121,21 @@ Menus and anchored popups remain attached to their invoking control and close th
 ### Conv main window
 
 The minimum width fits the two time groups, interval/unit row, input/format row, directory row, output rows, complete action row and their labels; path edits retain a style interaction width and scroll their entered text.
-The minimum height fits the non-wrapping form and actions plus the measured message, log and command-preview budget described above.
+The minimum height fits the non-wrapping form and actions plus the measured message, four-log-line budget and one visible preview line described above.
+The full wrapped command does not increase that minimum, so a very long command cannot force an impractically tall window.
 From top to bottom the form is Start/End GPST (each checkbox above date and clock), Interval/Unit, a separator, the input caption and input/browse/Format row, Output Directory, the output caption, then OBS/NAV/GNAV/HNAV/QNAV/LNAV/CNAV/INAV/SBS rows with aligned switches and right-hand browse buttons.
 A separator and Convert, Abort, Options, Plot, Process, Exit follow in one horizontal row in that order.
-Only the form scrolls vertically; the action row stays below its viewport, outside the scroller, as in RTKCONV.
+The form scrolls vertically; the action row stays below its viewport, outside that scroller, as in RTKCONV.
 The form height comes from the remaining parent height after reserving the measured fixed rows, separators and gaps, so taller fonts cannot put the SBS row over Convert.
 The measured native minimum still fits the entire form and the fixed row.
-Below the actions are the truncated message with full hover text, a separately scrolling log, and a horizontally scrolling command preview.
-The log keeps each supplied line and can scroll on both axes; none of these rows reflows.
+Below the actions are the truncated message with full hover text, a separately scrolling log, and the wrapped command preview.
+The log keeps each supplied line without reflow and can scroll on both axes; its viewport fills the remaining height above the preview and retains at least the four-line budget, even when empty.
+The monospace preview wraps to the window's available content width, preferring word boundaries and breaking long unspaced tokens such as paths where needed.
+Its complete wrapped height is measured on every pass before allocating the two bottom areas, with the same galley used for display.
+Only when that height exceeds the space remaining after the log budget does the preview cap to that space and scroll vertically; it never scrolls horizontally.
+A vertical scrollbar's style allocation is accounted for immediately when remeasuring, without relying on a previous frame's scrollbar state.
+Wrapping changes only display geometry: the preview retains the original `CommandLine` text, and execution still uses its argv.
+The label is selectable; selecting it and copying with egui yields the original characters without inserted visual line breaks, including when selecting all wrapped rows.
 
 ### Conv Options
 
@@ -994,6 +1003,7 @@ Harness construction renders and settles before returning, and an update can inc
 Separate callback-level assertions inspect icon glyph bounds and Navi's position label/value rectangles on every drawing pass, including the initial draw and the first pass after text-size changes.
 Conv regression tests cover long Station ID/Time Tolerance contents, non-wrapping validation messages in the scrolling body with visible OK/Cancel buttons, and the fixed action row below the form viewport with taller font metrics.
 At default and 1.6× text, the form can scroll to SBS while all six actions remain visible and stationary outside that viewport.
+Preview tests wrap an unbroken path wider than the window, check the four-line log budget and row order, exercise vertical scrolling only below the measured fit boundary, remeasure after a width change, and select/copy the original command without visual line breaks.
 Signal Mask tests compare the full code set and frequency breaks with a literal RINEX table, check RTKCONV group order, compare its width with Options or the wider frequency row, and inspect aligned checkbox columns across every group at both text scales.
 Options tests check the RTKCONV Satellite Systems row and that each displayed checkbox changes only its own system letter; settings tests migrate every old array position and round-trip the named selections.
 Command and settings tests cover unchecked `-nomask` tokens, the provisional Galileo mapping, token persistence, old-index migration and reported exclusions for removed codes.

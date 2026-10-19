@@ -413,7 +413,11 @@ mod layout_contract {
                 let last = h.get_by_label("SBS").rect();
                 let action = h.get_by_label("Convert").rect();
                 let viewport = h
-                    .get(By::new().role(egui::accesskit::Role::ScrollView))
+                    .get(
+                        By::new()
+                            .role(egui::accesskit::Role::ScrollView)
+                            .label("Conversion form"),
+                    )
                     .rect();
                 assert!(viewport.bottom() <= action.top());
                 if settle {
@@ -430,7 +434,11 @@ mod layout_contract {
             let full = h.ctx.content_rect().size();
             h.set_size(egui::vec2(full.x, full.y * 0.75));
             h.run();
-            let body = h.get(By::new().role(egui::accesskit::Role::ScrollView));
+            let body = h.get(
+                By::new()
+                    .role(egui::accesskit::Role::ScrollView)
+                    .label("Conversion form"),
+            );
             let viewport = body.rect();
             assert!(body.accesskit_node().data().scroll_y_max().unwrap() > 0.0);
             let actions = ACTIONS.map(|label| h.get_by_label(label).rect());
@@ -450,6 +458,203 @@ mod layout_contract {
             for (label, rect) in ACTIONS.into_iter().zip(actions) {
                 assert_eq!(h.get_by_label(label).rect(), rect);
             }
+        }
+    }
+
+    fn preview_galley(h: &Harness<'_, Conv>) -> std::sync::Arc<egui::Galley> {
+        h.output()
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == h.state().controller.preview() => {
+                    Some(text.galley.clone())
+                }
+                _ => None,
+            })
+            .expect("the command preview must be drawn")
+    }
+
+    fn assert_preview_layout(h: &Harness<'_, Conv>, scrolling: bool) {
+        let tolerance = 1.0 / h.ctx.pixels_per_point();
+        let form = h.get(
+            By::new()
+                .role(egui::accesskit::Role::ScrollView)
+                .label("Conversion form"),
+        );
+        let log = h.get(
+            By::new()
+                .role(egui::accesskit::Role::ScrollView)
+                .label("Conversion log"),
+        );
+        let preview = h.get(
+            By::new()
+                .role(egui::accesskit::Role::ScrollView)
+                .label("Command preview"),
+        );
+        let text = h.get_by_label(h.state().controller.preview()).rect();
+        let galley = preview_galley(h);
+        let style = h.ctx.global_style();
+        let four_lines = galley.rows[0].height() * 4.0 + style.spacing.item_spacing.y * 3.0;
+        assert!(
+            log.rect().height() + tolerance >= four_lines,
+            "log {:?} needs {four_lines}",
+            log.rect()
+        );
+        assert_eq!(preview.accesskit_node().data().scroll_x_max(), Some(0.0));
+        assert_eq!(preview.accesskit_node().data().scroll_x(), Some(0.0));
+        let overflow = preview.accesskit_node().data().scroll_y_max().unwrap();
+        if scrolling {
+            assert!(overflow > f64::from(tolerance));
+            assert!(text.height() > preview.rect().height() + tolerance);
+        } else {
+            assert!(overflow <= f64::from(tolerance));
+            assert!(preview.rect().expand(tolerance).contains_rect(text));
+        }
+        assert!(text.left() >= preview.rect().left() - tolerance);
+        assert!(text.right() <= preview.rect().right() + tolerance);
+        assert!(
+            h.ctx
+                .content_rect()
+                .expand(tolerance)
+                .contains_rect(preview.rect())
+        );
+        assert!(form.rect().bottom() <= h.get_by_label("Convert").rect().top());
+        let message = h.get_by_label(&h.state().controller.view().message).rect();
+        assert!(h.get_by_label("Convert").rect().bottom() <= message.top());
+        assert!(message.bottom() <= log.rect().top());
+        assert!(
+            h.ctx
+                .content_rect()
+                .expand(tolerance)
+                .contains_rect(log.rect())
+        );
+        assert!(log.rect().bottom() <= preview.rect().top());
+        assert_widget_layout(h, h.ctx.content_rect());
+    }
+
+    #[test]
+    fn command_preview_wraps_paths_preserves_the_log_budget_and_caps_only_when_needed() {
+        for scale in [1.0, 1.6] {
+            let fixture = Fixture::new();
+            let mut h = fixture.scaled_harness(scale, 1.5);
+            let style = h.ctx.global_style();
+            let char_width = h.ctx.fonts_mut(|fonts| {
+                fonts
+                    .layout_no_wrap(
+                        "x".into(),
+                        style.text_styles[&egui::TextStyle::Monospace].clone(),
+                        egui::Color32::BLACK,
+                    )
+                    .size()
+                    .x
+            });
+            let chars_per_line = (h.ctx.content_rect().width() / char_width).ceil() as usize;
+            // One unbroken path must span multiple visual rows even on another platform font.
+            let path = fixture
+                .directory
+                .join(format!("{}.obs", "x".repeat(chars_per_line * 3)));
+            let settings = &mut h.state_mut().controller.settings;
+            settings.outputs[0].path = path.to_string_lossy().into();
+            settings.outputs[0].edited = true;
+            h.state_mut().controller.error = Some("Conversion status message".into());
+            h.step();
+            h.run();
+            let original = h.state().controller.preview().to_owned();
+            assert!(!original.contains('\n'));
+            let prepared = crate::command::build(
+                &h.state().controller.settings,
+                &fixture.directory.join("mrtk"),
+                None,
+            )
+            .unwrap();
+            assert_eq!(original, prepared.command.preview());
+            let measured = preview_galley(&h);
+            assert!(measured.rows.len() > 3);
+            // Give the entire wrapped value enough room, using its rendered height.
+            let size = h.ctx.content_rect().size();
+            h.set_size(egui::vec2(size.x, size.y + measured.size().y * 2.0));
+            h.run();
+            assert_preview_layout(&h, false);
+            let full = preview_galley(&h);
+            let row_texts: Vec<String> = full
+                .rows
+                .iter()
+                .map(|row| row.glyphs.iter().map(|g| g.chr).collect())
+                .collect();
+            assert!(
+                row_texts
+                    .iter()
+                    .filter(|row| row.contains("xxxxxxxx"))
+                    .count()
+                    >= 3
+            );
+
+            // Native label selection copies original characters, with no visual wrap breaks.
+            h.get_by_label(&original).click();
+            h.run();
+            h.input_mut().events.extend([
+                egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers {
+                        ctrl: true,
+                        command: true,
+                        ..Default::default()
+                    },
+                },
+                egui::Event::Copy,
+            ]);
+            h.step();
+            assert!(h.output().platform_output.commands.iter().any(|command|
+                matches!(command, egui::OutputCommand::CopyText(text) if text == &original)),
+                "copying the wrapped label changed the command");
+            h.run();
+
+            let log = h
+                .get(
+                    By::new()
+                        .role(egui::accesskit::Role::ScrollView)
+                        .label("Conversion log"),
+                )
+                .rect();
+            let preview = h
+                .get(
+                    By::new()
+                        .role(egui::accesskit::Role::ScrollView)
+                        .label("Command preview"),
+                )
+                .rect();
+            let four_lines = full.rows[0].height() * 4.0
+                + style.spacing.item_spacing.y * 3.0
+                + style.spacing.scroll.content_margin.sum().y
+                + style.spacing.scroll.allocated_width();
+            let height_without_log_or_preview =
+                h.ctx.content_rect().height() - log.height() - preview.height();
+            // At the boundary there is space for all preview rows and four log lines.
+            let fitting =
+                height_without_log_or_preview + four_lines + full.size().y + full.rows[0].height();
+            h.set_size(egui::vec2(size.x, fitting));
+            h.step();
+            assert_preview_layout(&h, false);
+            h.run();
+            assert_preview_layout(&h, false);
+            // Below that boundary only the preview scrolls vertically; the log keeps its budget.
+            h.set_size(egui::vec2(
+                size.x,
+                height_without_log_or_preview + four_lines + full.size().y * 0.5,
+            ));
+            h.step();
+            assert_preview_layout(&h, true);
+            h.run();
+            assert_preview_layout(&h, true);
+            assert_eq!(h.state().controller.preview(), original);
+            // Remeasure after a width change, and drop the vertical scroll when everything fits again.
+            h.set_size(egui::vec2(size.x * 1.5, fitting + full.size().y));
+            h.run();
+            assert_preview_layout(&h, false);
+            assert!(preview_galley(&h).rows.len() < full.rows.len());
         }
     }
 

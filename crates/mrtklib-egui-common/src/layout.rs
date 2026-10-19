@@ -108,6 +108,7 @@ pub fn modal_body<R>(ui: &mut egui::Ui, width: f32, content: impl FnOnce(&mut eg
             .min_scrolled_width(0.0)
             .min_scrolled_height(0.0)
             .max_height(modal_body_height(ui)),
+        [true, true],
         |ui| {
             ui.set_width(width);
             content(ui)
@@ -120,17 +121,23 @@ pub fn modal_body<R>(ui: &mut egui::Ui, width: f32, content: impl FnOnce(&mut eg
 pub fn scroll_area<R>(
     ui: &mut egui::Ui,
     scroll: egui::ScrollArea,
+    auto_shrink: [bool; 2],
     content: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::scroll_area::ScrollAreaOutput<R> {
-    let body = scroll.show(ui, |ui| (ui.unique_id(), content(ui)));
+    let body = scroll
+        .auto_shrink(auto_shrink)
+        .show(ui, |ui| (ui.unique_id(), content(ui)));
     ui.ctx().accesskit_node_builder(body.inner.0, |node| {
         node.set_role(egui::accesskit::Role::ScrollView);
         // egui's output retains the viewport from before auto_shrink. The actual
         // allocated viewport is limited by the content on each shrinking axis.
-        let rect = egui::Rect::from_min_size(
-            body.inner_rect.min,
-            body.inner_rect.size().min(body.content_size),
-        );
+        let mut size = body.inner_rect.size();
+        for axis in 0..2 {
+            if auto_shrink[axis] {
+                size[axis] = size[axis].min(body.content_size[axis]);
+            }
+        }
+        let rect = egui::Rect::from_min_size(body.inner_rect.min, size);
         node.set_bounds(egui::accesskit::Rect {
             x0: rect.left().into(),
             y0: rect.top().into(),

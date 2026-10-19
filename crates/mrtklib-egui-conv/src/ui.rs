@@ -511,7 +511,11 @@ impl Conv {
                     .id_salt("main form")
                     .min_scrolled_height(0.0)
                     .max_height((ui.available_height() - footer_height(ui)).max(0.0)),
+                [true, true],
                 |ui| {
+                    ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                        node.set_label("Conversion form")
+                    });
                     ui.add_enabled_ui(!locked, |ui| self.main_controls(ui));
                 },
             );
@@ -553,31 +557,66 @@ impl Conv {
             ui.separator();
             ui.add(egui::Label::new(&view.message).truncate())
                 .on_hover_text(&view.message);
-            egui::ScrollArea::both()
-                .id_salt("stderr")
-                .min_scrolled_height(0.0)
-                .max_height(
-                    (ui.available_height()
-                        - preview_height(ui)
-                        - separator_height(ui)
-                        - ui.spacing().item_spacing.y * 2.0)
-                        .max(0.0),
+            // Measure the displayed command before laying out either bottom area.
+            // Long words fall back to character boundaries.
+            let margin = ui.spacing().scroll.content_margin.sum();
+            let width = (ui.available_width() - margin.x).max(0.0);
+            let full = wrapped_preview(ui, self.controller.preview(), width);
+            let between = separator_height(ui) + ui.spacing().item_spacing.y * 2.0;
+            let preview_budget = (ui.available_height() - log_height(ui) - between).max(0.0);
+            let scrolling = full.size().y + margin.y > preview_budget;
+            let galley = if scrolling {
+                wrapped_preview(
+                    ui,
+                    self.controller.preview(),
+                    (width - ui.spacing().scroll.allocated_width()).max(0.0),
                 )
-                .stick_to_bottom(true)
-                .show(ui, |ui| {
+            } else {
+                full
+            };
+            let preview_height = (galley.size().y + margin.y).min(preview_budget);
+            let log_height = (ui.available_height() - between - preview_height).max(log_height(ui));
+            layout::scroll_area(
+                ui,
+                egui::ScrollArea::both()
+                    .id_salt("stderr")
+                    .min_scrolled_height(0.0)
+                    .max_height(log_height)
+                    .stick_to_bottom(true),
+                [false, false],
+                |ui| {
+                    ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                        node.set_label("Conversion log")
+                    });
                     if view.dropped > 0 {
                         ui.label(format!("{} older output lines dropped", view.dropped));
                     }
                     for line in view.lines {
                         ui.monospace(line);
                     }
-                });
+                },
+            );
             ui.separator();
-            egui::ScrollArea::horizontal()
-                .id_salt("command preview")
-                .show(ui, |ui| {
-                    ui.monospace(self.controller.preview());
-                });
+            layout::scroll_area(
+                ui,
+                egui::ScrollArea::vertical()
+                    .id_salt("command preview")
+                    .horizontal_scroll_offset(0.0)
+                    .min_scrolled_height(0.0)
+                    .max_height(preview_height)
+                    .scroll_bar_visibility(if scrolling {
+                        egui::scroll_area::ScrollBarVisibility::AlwaysVisible
+                    } else {
+                        egui::scroll_area::ScrollBarVisibility::AlwaysHidden
+                    }),
+                [false, true],
+                |ui| {
+                    ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                        node.set_label("Command preview")
+                    });
+                    ui.add(egui::Label::new(galley).selectable(true));
+                },
+            );
         });
         self.dialogs(&ctx);
     }
@@ -744,8 +783,24 @@ fn separator_height(ui: &egui::Ui) -> f32 {
         .spacing
 }
 
+fn wrapped_preview(ui: &egui::Ui, text: &str, width: f32) -> std::sync::Arc<egui::Galley> {
+    egui::WidgetText::from(egui::RichText::new(text).monospace()).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Wrap),
+        width,
+        egui::TextStyle::Monospace,
+    )
+}
+
 fn preview_height(ui: &egui::Ui) -> f32 {
-    line_height(ui, "Ag", egui::TextStyle::Monospace)
+    // A single visible preview line is part of the native minimum. The complete
+    // wrapped value uses the remaining space, then scrolls rather than growing it.
+    line_height(ui, "Ag", egui::TextStyle::Monospace) + ui.spacing().scroll.content_margin.sum().y
+}
+
+fn log_height(ui: &egui::Ui) -> f32 {
+    line_height(ui, "Ag", egui::TextStyle::Monospace) * 4.0
+        + ui.spacing().item_spacing.y * 3.0
         + ui.spacing().scroll.content_margin.sum().y
         + ui.spacing().scroll.allocated_width()
 }
@@ -760,12 +815,10 @@ fn footer_height(ui: &egui::Ui) -> f32 {
     // Eight top-level items have seven gaps, and four log lines have three.
     actions.max(ui.spacing().interact_size.y)
         + line_height(ui, "Ag", egui::TextStyle::Body)
-        + line_height(ui, "Ag", egui::TextStyle::Monospace) * 4.0
-        + ui.spacing().scroll.content_margin.sum().y
-        + ui.spacing().scroll.allocated_width()
+        + log_height(ui)
         + preview_height(ui)
         + separator_height(ui) * 3.0
-        + ui.spacing().item_spacing.y * (7.0 + 3.0)
+        + ui.spacing().item_spacing.y * 7.0
 }
 
 fn mask_cell_width(ui: &egui::Ui) -> f32 {
