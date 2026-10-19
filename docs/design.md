@@ -132,6 +132,7 @@ The log keeps each supplied line and can scroll on both axes; none of these rows
 
 The centred modal's measured width fits its aligned label/edit columns and its widest complete checkbox/control row at the default style.
 Its body has RINEX Version and Station ID/RINEX2 Name first, then header/comment/marker/receiver/antenna/XYZ/delta fields, the correction row and explanation, Observation Types/Frequencies/Mask, Satellite Systems, Excluded Satellites, Receiver Options, and Time Tolerance/Debug/FCN, in that order.
+The Satellite Systems row is GPS, GLO, GAL, QZS, BDS, NavIC, SBS from left to right, explicitly mapped to MRTKLIB letters G R E J C I S, matching RTKCONV (`convopt.dfm:503–568`).
 Each checkbox/control group remains one row; three-field header rows keep their measured field widths even when the parent becomes smaller.
 Validation follows these rows inside the same non-wrapping, horizontally and vertically scrolling body.
 The heading is Options; OK then Cancel stay in the footer.
@@ -139,7 +140,10 @@ The heading is Options; OK then Cancel stay in the footer.
 ### Conv Signal Mask
 
 The centred modal uses the same measured content width as Options, unless its widest frequency row, including group-frame margins, needs more width.
-Its body contains GPS, GLONASS, Galileo, QZSS, SBAS, BDS and NavIC in that order.
+Its body contains GPS, GLONASS, Galileo, QZSS, BDS, NavIC and SBAS in that order, explicitly mapped to MRTKLIB letters G R E J C I S respectively.
+This follows the vertical placement in RTKCONV's Signal Mask dialog (`codeopt.dfm:19–25,79–84,255–260,367–372,527–532,696–701,920–925`) and agrees with the Options row in `convopt.dfm`.
+RINEX 4.02 Table A2 also lists G R E J C I S in its observation-header Satellite System description.
+Display order follows these dialog conventions, rather than MRTKLIB's internal G R E J S C I mask indices (`convbin.c` `setmask`, `mrtk_rinex.c` `syscodes`); those indices and command-line system letters remain unchanged.
 Within each group the codes follow RINEX 4.02 Tables 10–16, restricted to codes MRTKLIB's `obscodes` table knows; GPS `1R` and `2R` are therefore omitted, and BDS `1A`, `1N` and `6A` are absent from the RINEX table.
 A new row starts only at a carrier-frequency change, so BDS B1C/B1A, B2I/B2b and B3/B3A each share a row, while Galileo E5a, E5b and E5 occupy separate rows.
 Every row uses the same measured checkbox-column width across all groups.
@@ -152,9 +156,9 @@ The rows below use RINEX captions; `/` separates frequency rows.
 | GLONASS | 1C 1P / 4A 4B 4X / 2C 2P / 6A 6B 6X / 3I 3Q 3X |
 | Galileo | 1A 1B 1C 1X 1Z / 5I 5Q 5X / 7I 7Q 7X / 8I 8Q 8X / 6A 6B 6C 6X 6Z |
 | QZSS | 1C 1E 1S 1L 1X 1Z / 2S 2L 2X / 5I 5Q 5X 5D 5P 5Z / 6S 6L 6X 6E 6Z |
-| SBAS | 1C / 5I 5Q 5X |
 | BDS | 2I 2Q 2X / 1D 1P 1X 1S 1L 1Z / 5D 5P 5X / 7I 7Q 7X 7D 7P 7Z / 8D 8P 8X / 6I 6Q 6X 6D 6P 6Z |
 | NavIC | 1D 1P 1X / 5A 5B 5C 5X / 9A 9B 9C 9X |
+| SBAS | 1C / 5I 5Q 5X |
 
 Validation follows the groups in the body; Set All, Unset All, OK and Cancel stay in that order in the footer below the Signal Mask heading.
 
@@ -431,6 +435,10 @@ Events missed while disconnected cannot be recovered; to record solutions, use t
   The GUI always passes `-tt`, regardless of interval selection, because the CLI's actual zero initialization differs from its advertised default.
   `-c` is passed only with RINEX2 Name.
   Unchecked systems generate separate `-y` arguments; excluded satellites generate one `-x` each, and receiver options remain one argv element.
+  Satellite Systems is saved as a JSON `systems` object keyed by MRTKLIB system letter, with a boolean selection for each system; omitted systems default to selected.
+  Older seven-boolean arrays migrate by their original G R E J S C I order, so moving BDS, NavIC and SBAS in the display cannot transfer exclusions to another system.
+  The in-memory MRTKLIB indices and command argument order retain G R E J S C I, independently of display order; Signal Mask settings already use code tokens.
+  Unknown system letters reject the settings file through the normal settings warning, rather than silently losing a selection.
   Empty optional header/comment fields are omitted; XYZ and antenna delta default to explicit `0/0/0`.
 - Slash-joined observer, receiver, antenna, XYZ and delta fields reject literal `/`.
   They also reject an empty field preceding a nonempty one, because the CLI's tokenization would shift its position; trailing empty fields are representable.
@@ -986,7 +994,8 @@ Harness construction renders and settles before returning, and an update can inc
 Separate callback-level assertions inspect icon glyph bounds and Navi's position label/value rectangles on every drawing pass, including the initial draw and the first pass after text-size changes.
 Conv regression tests cover long Station ID/Time Tolerance contents, non-wrapping validation messages in the scrolling body with visible OK/Cancel buttons, and the fixed action row below the form viewport with taller font metrics.
 At default and 1.6× text, the form can scroll to SBS while all six actions remain visible and stationary outside that viewport.
-Signal Mask tests compare the full code set, order and frequency breaks with a literal RINEX table, compare its width with Options, and inspect aligned checkbox columns across every group at both text scales.
+Signal Mask tests compare the full code set and frequency breaks with a literal RINEX table, check RTKCONV group order, compare its width with Options or the wider frequency row, and inspect aligned checkbox columns across every group at both text scales.
+Options tests check the RTKCONV Satellite Systems row and that each displayed checkbox changes only its own system letter; settings tests migrate every old array position and round-trip the named selections.
 Command and settings tests cover unchecked `-nomask` tokens, the provisional Galileo mapping, token persistence, old-index migration and reported exclusions for removed codes.
 Grid tests count visible dotted geometry under the plot's clip rectangle; dotted quads may straddle fractional frame edges, so requiring every vertex to be inside the frame would depend on font-driven geometry.
 Dialog tests check content sizing, centring and containment at both text scales, including body scrolling after the viewport is capped.

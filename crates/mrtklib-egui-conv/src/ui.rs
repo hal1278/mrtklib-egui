@@ -253,7 +253,7 @@ impl Conv {
                 });
                 ui.group(|ui| {
                     ui.label("Satellite Systems");
-                    ui.horizontal(|ui| { for (checked, (label, _)) in draft.systems.iter_mut().zip(SYSTEMS) { ui.checkbox(checked, label); } });
+                    ui.horizontal(|ui| { for (label, code) in SYSTEMS { ui.checkbox(draft.system_mut(code), label); } });
                 });
                 ui.vertical(|ui| {
                     fields(ui, "Excluded Satellites", std::slice::from_mut(&mut draft.excluded), 3.0 * field_width + ui.spacing().item_spacing.x * 2.0);

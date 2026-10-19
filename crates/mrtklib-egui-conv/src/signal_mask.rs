@@ -1,6 +1,7 @@
 //! RINEX 4.02 Tables 10–16, restricted to codes known by MRTKLIB obscodes.
 //! Rows change only with carrier frequency; stored exclusions use backend tokens.
 
+use crate::settings::MRTKLIB_SYSTEMS;
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
 use std::collections::BTreeSet;
 
@@ -28,6 +29,7 @@ impl Group {
     }
 }
 
+// RTKCONV codeopt.dfm display order, with explicit MRTKLIB system letters.
 // RINEX table order within each system; equal-frequency bands share a row.
 // GPS 1R/2R are absent because MRTKLIB obscodes does not know them.
 pub(crate) const GROUPS: [Group; 7] = [
@@ -73,11 +75,6 @@ pub(crate) const GROUPS: [Group; 7] = [
         ],
     },
     Group {
-        name: "SBAS",
-        system: "S",
-        rows: &[&["1C"], &["5I", "5Q", "5X"]],
-    },
-    Group {
         name: "BDS",
         system: "C",
         rows: &[
@@ -97,6 +94,11 @@ pub(crate) const GROUPS: [Group; 7] = [
             &["5A", "5B", "5C", "5X"],
             &["9A", "9B", "9C", "9X"],
         ],
+    },
+    Group {
+        name: "SBAS",
+        system: "S",
+        rows: &[&["1C"], &["5I", "5Q", "5X"]],
     },
 ];
 
@@ -210,7 +212,16 @@ impl SignalMask {
     }
     pub fn exclude_list(&self) -> Result<Option<String>, String> {
         self.validate_tokens()?;
-        let tokens: Vec<_> = GROUPS.iter().flat_map(Group::tokens).collect();
+        // Changing the display order must not reorder the command's system tokens.
+        let tokens: Vec<_> = MRTKLIB_SYSTEMS
+            .into_iter()
+            .flat_map(|system| {
+                GROUPS
+                    .iter()
+                    .filter(move |group| group.system == system)
+                    .flat_map(Group::tokens)
+            })
+            .collect();
         if tokens.iter().all(|token| self.unchecked.contains(token)) {
             return Err("Select at least one signal code in Signal Mask".into());
         }
@@ -227,8 +238,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rinex_402_table_order_and_frequency_rows() {
-        // Tables 10–16 in the supplied RINEX 4.02 text, intersected with obscodes.
+    fn rtkconv_group_order_and_rinex_402_frequency_rows() {
+        // RTKCONV display order; code rows from RINEX 4.02 Tables 10–16,
+        // intersected with MRTKLIB obscodes.
         let expected = [
             (
                 "GPS",
@@ -265,7 +277,6 @@ mod tests {
                     "6S 6L 6X 6E 6Z",
                 ],
             ),
-            ("SBAS", "S", vec!["1C", "5I 5Q 5X"]),
             (
                 "BDS",
                 "C",
@@ -279,6 +290,7 @@ mod tests {
                 ],
             ),
             ("NavIC", "I", vec!["1D 1P 1X", "5A 5B 5C 5X", "9A 9B 9C 9X"]),
+            ("SBAS", "S", vec!["1C", "5I 5Q 5X"]),
         ];
         for (group, (name, system, rows)) in GROUPS.iter().zip(expected) {
             assert_eq!((group.name, group.system), (name, system));
@@ -306,12 +318,20 @@ mod tests {
         assert_eq!(mask.exclude_list().unwrap(), None);
         mask.set_checked(&GROUPS[0], "1C", false);
         mask.set_checked(&GROUPS[2], "8I", false);
-        mask.set_checked(&GROUPS[6], "9X", false);
+        mask.set_checked(&GROUPS[5], "9X", false);
         assert_eq!(mask.exclude_list().unwrap().unwrap(), "GL1C,EL8L,IL9X");
         mask.set_all(false);
         assert!(mask.exclude_list().unwrap_err().contains("at least one"));
         mask.set_all(true);
         assert_eq!(mask, SignalMask::default());
+    }
+
+    #[test]
+    fn token_settings_and_command_order_are_independent_of_display_order() {
+        let json = serde_json::json!({"unchecked":["CL2I", "IL9X", "SL5X"]});
+        let mask: SignalMask = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(mask.exclude_list().unwrap().unwrap(), "SL5X,CL2I,IL9X");
+        assert_eq!(serde_json::to_value(mask).unwrap(), json);
     }
 
     #[test]
@@ -325,8 +345,8 @@ mod tests {
         assert_eq!(mask.exclude_list().unwrap().unwrap(), "GL1P,EL8L,CL6I");
         assert!(mask.checked(&GROUPS[0], "1X"));
         assert!(mask.checked(&GROUPS[3], "1E"));
-        assert!(mask.checked(&GROUPS[5], "1S"));
-        assert!(mask.checked(&GROUPS[6], "1D"));
+        assert!(mask.checked(&GROUPS[4], "1S"));
+        assert!(mask.checked(&GROUPS[5], "1D"));
         let saved = serde_json::to_value(&mask).unwrap();
         assert_eq!(
             saved,

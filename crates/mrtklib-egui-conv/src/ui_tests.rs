@@ -454,6 +454,42 @@ mod layout_contract {
     }
 
     #[test]
+    fn options_systems_follow_rtkconv_order_and_toggle_their_own_letters() {
+        for scale in [1.0, 1.6] {
+            let fixture = Fixture::new();
+            let mut h = fixture.build_harness(scale, 1.5, true);
+            h.set_size(egui::vec2(INITIAL_SIZE[0], INITIAL_SIZE[1]) * (3.0 * scale));
+            h.state_mut().options = Some(ConvertOptions::default());
+            h.run();
+            let display = [
+                ("GPS", "G"),
+                ("GLO", "R"),
+                ("GAL", "E"),
+                ("QZS", "J"),
+                ("BDS", "C"),
+                ("NavIC", "I"),
+                ("SBS", "S"),
+            ];
+            let rects = display.map(|(label, _)| h.get_by_label(label).rect());
+            let tolerance = 1.0 / h.ctx.pixels_per_point();
+            assert!(
+                rects
+                    .windows(2)
+                    .all(|pair| pair[0].right() <= pair[1].left()
+                        && (pair[0].center().y - pair[1].center().y).abs() <= tolerance)
+            );
+            let mut expected =
+                serde_json::json!({"G":true,"R":true,"E":true,"J":true,"C":true,"I":true,"S":true});
+            for (label, code) in display {
+                click(&mut h, label);
+                expected[code] = false.into();
+                let saved = serde_json::to_value(h.state().options.as_ref().unwrap()).unwrap();
+                assert_eq!(saved["systems"], expected, "toggling {label}");
+            }
+        }
+    }
+
+    #[test]
     fn signal_mask_matches_options_width_and_uses_aligned_frequency_rows() {
         use egui_kittest::kittest::By;
         for scale in [1.0, 1.6] {
@@ -480,6 +516,13 @@ mod layout_contract {
                 h.get(By::new().predicate(|node| {
                     node.locate().0 == egui::Id::new("signal mask").accesskit_id()
                 }));
+            let headings = ["GPS", "GLONASS", "Galileo", "QZSS", "BDS", "NavIC", "SBAS"]
+                .map(|name| area.get_by_label(name).rect());
+            assert!(
+                headings
+                    .windows(2)
+                    .all(|pair| pair[0].bottom() < pair[1].top())
+            );
             let checks: Vec<_> = area
                 .query_all(By::new().role(egui::accesskit::Role::CheckBox))
                 .collect();
@@ -607,19 +650,29 @@ mod layout_contract {
                 assert_no_modal_reflow(&full, &capped, 2.0 / h.ctx.pixels_per_point());
                 let target = [
                     "FCN...",
-                    "9X",
+                    "",
                     "Killing the conversion may leave output files incomplete.",
                     "",
                 ][dialog];
                 if dialog < 2 {
-                    // Reveal a control at the right/bottom of the logical form.
-                    h.get_by_label(target).scroll_to_me();
+                    // Reveal the final body control, including SBAS's final 5X.
+                    let target = if dialog == 1 {
+                        h.query_all(By::new().role(egui::accesskit::Role::CheckBox))
+                            .last()
+                            .unwrap()
+                    } else {
+                        h.get_by_label(target)
+                    };
+                    target.scroll_to_me();
                     h.run();
-                    assert!(
-                        h.ctx
-                            .content_rect()
-                            .contains_rect(h.get_by_label(target).rect())
-                    );
+                    let target = if dialog == 1 {
+                        h.query_all(By::new().role(egui::accesskit::Role::CheckBox))
+                            .last()
+                            .unwrap()
+                    } else {
+                        h.get_by_label("FCN...")
+                    };
+                    assert!(h.ctx.content_rect().contains_rect(target.rect()));
                 }
                 let footer = if dialog == 2 {
                     "Wait"

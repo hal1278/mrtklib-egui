@@ -2,7 +2,7 @@
 
 use crate::{
     naming::{ResolvedPaths, normalize_absolute},
-    settings::{FORMATS, OUTPUTS, SYSTEMS, Settings},
+    settings::{FORMATS, MRTKLIB_SYSTEMS, OUTPUTS, Settings},
 };
 use mrtklib_egui_supervisor::CommandLine;
 use std::{
@@ -107,7 +107,7 @@ pub(crate) fn build(
             pair("-hc", comment);
         }
     }
-    for (checked, (_, code)) in o.systems.iter().zip(SYSTEMS) {
+    for (checked, code) in o.systems.iter().zip(MRTKLIB_SYSTEMS) {
         if !checked {
             pair("-y", code);
         }
@@ -237,7 +237,7 @@ mod tests {
         s.options.signal_mask.set_all(true);
         s.options.signal_mask.set_checked(&GROUPS[0], "1C", false);
         s.options.signal_mask.set_checked(&GROUPS[2], "8I", false);
-        s.options.signal_mask.set_checked(&GROUPS[6], "9X", false);
+        s.options.signal_mask.set_checked(&GROUPS[5], "9X", false);
         let args = argv(&s);
         assert_eq!(values(&args, "-nomask"), ["GL1C,EL8L,IL9X"]);
         assert!(values(&args, "-mask").is_empty());
@@ -304,7 +304,7 @@ mod tests {
             assert_eq!(values(&args, flag), [value], "{flag}");
         }
         assert_eq!(values(&args, "-hc"), ["first comment", "second comment"]);
-        assert_eq!(values(&args, "-y"), SYSTEMS.map(|(_, code)| code));
+        assert_eq!(values(&args, "-y"), ["G", "R", "E", "J", "S", "C", "I"]);
         assert_eq!(values(&args, "-x"), ["G01", "R02", "E03"]);
         for flag in ["-oi", "-ot", "-ol", "-halfc"] {
             assert!(args.contains(&flag.into()));
@@ -316,7 +316,7 @@ mod tests {
 
     #[test]
     fn each_unchecked_system_adds_only_its_own_exclusion() {
-        for (index, (_, code)) in SYSTEMS.iter().enumerate() {
+        for (index, code) in ["G", "R", "E", "J", "S", "C", "I"].iter().enumerate() {
             let mut s = fixture();
             s.options.systems[index] = false;
             assert_eq!(values(&argv(&s), "-y"), [*code]);
