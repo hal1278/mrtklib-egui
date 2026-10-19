@@ -328,7 +328,7 @@ impl Conv {
             });
         });
         if ok {
-            match mask.allow_list() {
+            match mask.exclude_list() {
                 Ok(_) => {
                     if let Some(options) = &mut self.options {
                         options.signal_mask = mask.clone();

@@ -75,8 +75,8 @@ pub(crate) fn build(
     pair("-v", &o.version);
     pair("-f", &o.frequencies.to_string());
     pair("-tt", &o.tolerance);
-    if let Some(mask) = o.signal_mask.allow_list()? {
-        pair("-mask", &mask);
+    if let Some(mask) = o.signal_mask.exclude_list()? {
+        pair("-nomask", &mask);
     }
     if o.rinex2_name {
         pair("-c", &o.station);

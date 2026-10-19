@@ -1,152 +1,204 @@
-//! The 108 RTKCONV signal choices, using MRTKLIB observation-code strings.
-//! Tokens follow convbin.c setmask: system letter + 'L' + obs2code string.
+//! RINEX 4.02 Tables 10–16, restricted to codes known by MRTKLIB obscodes.
+//! Rows change only with carrier frequency; stored exclusions use backend tokens.
 
-use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use serde::{Deserialize, Deserializer, Serialize, de::Error};
 
 pub(crate) struct Group {
     pub name: &'static str,
     pub system: &'static str,
-    pub codes: &'static [&'static str],
+    pub rows: &'static [&'static [&'static str]],
+}
+impl Group {
+    pub fn token(&self, code: &str) -> String {
+        // RINEX Galileo E5(a+b) I is 8I; MRTKLIB obscodes calls code 37 8L.
+        // RTKCONV uses the same label/token mapping. Keep the translation here.
+        let code = if self.system == "E" && code == "8I" { "8L" } else { code };
+        format!("{}L{code}", self.system)
+    }
+    fn tokens(&self) -> impl Iterator<Item = String> + '_ {
+        self.rows.iter().flat_map(|row| row.iter().map(|code| self.token(code)))
+    }
 }
 
-// Audited against MRTKLIB src/data/mrtk_obs.c obscodes and convbin.c:320-345.
-// RTKCONV's Galileo caption 8I selects code 37; its actual string is 8L.
+// RINEX table order within each system; equal-frequency bands share a row.
+// GPS 1R/2R are absent because MRTKLIB obscodes does not know them.
 pub(crate) const GROUPS: [Group; 7] = [
-    Group {
-        name: "GPS",
-        system: "G",
-        codes: &[
-            "1C", "1P", "1W", "1Y", "1M", "1N", "1S", "1L", "2C", "2D", "2S", "2L", "2X", "2P",
-            "2W", "2Y", "2M", "2N", "5I", "5Q", "5X",
-        ],
-    },
-    Group {
-        name: "GLONASS",
-        system: "R",
-        codes: &[
-            "1C", "1P", "2C", "2P", "3I", "3Q", "3X", "4A", "4B", "4X", "6A", "6B", "6X",
-        ],
-    },
-    Group {
-        name: "Galileo",
-        system: "E",
-        codes: &[
-            "1C", "1A", "1B", "1X", "1Z", "5I", "5Q", "5X", "7I", "7Q", "7X", "6A", "6B", "6C",
-            "6X", "6Z", "8L", "8Q", "8X",
-        ],
-    },
-    Group {
-        name: "QZSS",
-        system: "J",
-        codes: &[
-            "1C", "1S", "1L", "1Z", "1X", "2S", "2L", "2X", "5I", "5Q", "5X", "5D", "5P", "5Z",
-            "6S", "6L", "6X", "6E", "6Z",
-        ],
-    },
-    Group {
-        name: "SBAS",
-        system: "S",
-        codes: &["1C", "5I", "5Q", "5X"],
-    },
-    Group {
-        name: "BDS",
-        system: "C",
-        codes: &[
-            "2I", "2Q", "2X", "6I", "6Q", "6X", "7I", "7Q", "7X", "1D", "1P", "1X", "1A", "1N",
-            "5D", "5P", "5X", "7D", "7P", "7Z", "8D", "8P", "8X", "6A",
-        ],
-    },
-    Group {
-        name: "NavIC",
-        system: "I",
-        codes: &["5A", "5B", "5C", "5X", "9A", "9B", "9C", "9X"],
-    },
+    Group { name: "GPS", system: "G", rows: &[
+        &["1C", "1S", "1L", "1X", "1P", "1W", "1Y", "1M", "1N"],
+        &["2C", "2D", "2S", "2L", "2X", "2P", "2W", "2Y", "2M", "2N"],
+        &["5I", "5Q", "5X"],
+    ] },
+    Group { name: "GLONASS", system: "R", rows: &[
+        &["1C", "1P"], &["4A", "4B", "4X"], &["2C", "2P"],
+        &["6A", "6B", "6X"], &["3I", "3Q", "3X"],
+    ] },
+    Group { name: "Galileo", system: "E", rows: &[
+        &["1A", "1B", "1C", "1X", "1Z"], &["5I", "5Q", "5X"],
+        &["7I", "7Q", "7X"], &["8I", "8Q", "8X"],
+        &["6A", "6B", "6C", "6X", "6Z"],
+    ] },
+    Group { name: "QZSS", system: "J", rows: &[
+        &["1C", "1E", "1S", "1L", "1X", "1Z"], &["2S", "2L", "2X"],
+        &["5I", "5Q", "5X", "5D", "5P", "5Z"], &["6S", "6L", "6X", "6E", "6Z"],
+    ] },
+    Group { name: "SBAS", system: "S", rows: &[
+        &["1C"], &["5I", "5Q", "5X"],
+    ] },
+    Group { name: "BDS", system: "C", rows: &[
+        &["2I", "2Q", "2X"], &["1D", "1P", "1X", "1S", "1L", "1Z"],
+        &["5D", "5P", "5X"], &["7I", "7Q", "7X", "7D", "7P", "7Z"],
+        &["8D", "8P", "8X"], &["6I", "6Q", "6X", "6D", "6P", "6Z"],
+    ] },
+    Group { name: "NavIC", system: "I", rows: &[
+        &["1D", "1P", "1X"], &["5A", "5B", "5C", "5X"], &["9A", "9B", "9C", "9X"],
+    ] },
 ];
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub(crate) struct SignalMask(pub [Vec<bool>; 7]);
+// Frozen pre-RINEX-4.02 table: legacy booleans were indexed in this exact order.
+// These are MRTKLIB strings (including 8L), not the current RINEX display labels.
+const LEGACY_CODES: [(&str, &[&str]); 7] = [
+    ("G", &["1C", "1P", "1W", "1Y", "1M", "1N", "1S", "1L", "2C", "2D", "2S", "2L", "2X", "2P", "2W", "2Y", "2M", "2N", "5I", "5Q", "5X"]),
+    ("R", &["1C", "1P", "2C", "2P", "3I", "3Q", "3X", "4A", "4B", "4X", "6A", "6B", "6X"]),
+    ("E", &["1C", "1A", "1B", "1X", "1Z", "5I", "5Q", "5X", "7I", "7Q", "7X", "6A", "6B", "6C", "6X", "6Z", "8L", "8Q", "8X"]),
+    ("J", &["1C", "1S", "1L", "1Z", "1X", "2S", "2L", "2X", "5I", "5Q", "5X", "5D", "5P", "5Z", "6S", "6L", "6X", "6E", "6Z"]),
+    ("S", &["1C", "5I", "5Q", "5X"]),
+    ("C", &["2I", "2Q", "2X", "6I", "6Q", "6X", "7I", "7Q", "7X", "1D", "1P", "1X", "1A", "1N", "5D", "5P", "5X", "7D", "7P", "7Z", "8D", "8P", "8X", "6A"]),
+    ("I", &["5A", "5B", "5C", "5X", "9A", "9B", "9C", "9X"]),
+];
 
-impl Default for SignalMask {
-    fn default() -> Self {
-        Self(std::array::from_fn(|i| vec![true; GROUPS[i].codes.len()]))
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub(crate) struct SignalMask {
+    unchecked: BTreeSet<String>,
+}
+impl<'de> Deserialize<'de> for SignalMask {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum StoredMask {
+            Tokens { unchecked: BTreeSet<String> },
+            Legacy([Vec<bool>; 7]),
+        }
+        let unchecked = match StoredMask::deserialize(deserializer)? {
+            StoredMask::Tokens { unchecked } => unchecked,
+            StoredMask::Legacy(values) => {
+                let mut unchecked = BTreeSet::new();
+                for (values, (system, codes)) in values.into_iter().zip(LEGACY_CODES) {
+                    if values.len() != codes.len() {
+                        return Err(D::Error::custom("invalid legacy Signal Mask checkbox count"));
+                    }
+                    for (checked, code) in values.into_iter().zip(codes) {
+                        if !checked { unchecked.insert(format!("{system}L{code}")); }
+                    }
+                }
+                unchecked
+            }
+        };
+        let result = Self { unchecked };
+        result.validate_tokens().map_err(D::Error::custom)?;
+        Ok(result)
     }
 }
 impl SignalMask {
-    pub fn validate_shape(&self) -> Result<(), String> {
-        if self
-            .0
-            .iter()
-            .zip(&GROUPS)
-            .any(|(values, group)| values.len() != group.codes.len())
-        {
-            return Err("invalid Signal Mask checkbox count".into());
-        }
-        Ok(())
+    pub fn checked(&self, group: &Group, code: &str) -> bool {
+        !self.unchecked.contains(&group.token(code))
+    }
+    pub fn set_checked(&mut self, group: &Group, code: &str, checked: bool) {
+        let token = group.token(code);
+        if checked { self.unchecked.remove(&token); } else { self.unchecked.insert(token); }
     }
     pub fn set_all(&mut self, checked: bool) {
-        for values in &mut self.0 {
-            values.fill(checked);
+        self.unchecked = if checked { BTreeSet::new() } else { GROUPS.iter().flat_map(Group::tokens).collect() };
+    }
+    pub fn validate_tokens(&self) -> Result<(), String> {
+        let known: BTreeSet<_> = GROUPS.iter().flat_map(Group::tokens).collect();
+        let missing: Vec<_> = self.unchecked.difference(&known).cloned().collect();
+        if missing.is_empty() { Ok(()) } else {
+            Err(format!("Cannot preserve Signal Mask exclusions no longer offered: {}", missing.join(",")))
         }
     }
-    pub fn allow_list(&self) -> Result<Option<String>, String> {
-        self.validate_shape()?;
-        if self.0.iter().flatten().all(|checked| *checked) {
-            return Ok(None);
-        }
-        let mut tokens = Vec::new();
-        for (values, group) in self.0.iter().zip(&GROUPS) {
-            for (checked, code) in values.iter().zip(group.codes) {
-                if *checked {
-                    tokens.push(format!("{}L{code}", group.system));
-                }
-            }
-        }
-        if tokens.is_empty() {
+    pub fn exclude_list(&self) -> Result<Option<String>, String> {
+        self.validate_tokens()?;
+        let tokens: Vec<_> = GROUPS.iter().flat_map(Group::tokens).collect();
+        if tokens.iter().all(|token| self.unchecked.contains(token)) {
             return Err("Select at least one signal code in Signal Mask".into());
         }
-        Ok(Some(tokens.join(",")))
+        let excluded: Vec<_> = tokens.into_iter().filter(|token| self.unchecked.contains(token)).collect();
+        Ok((!excluded.is_empty()).then(|| excluded.join(",")))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn all_default_single_allow_list_and_empty_rejection() {
-        let mut mask = SignalMask::default();
-        assert_eq!(mask.0.iter().map(Vec::len).sum::<usize>(), 108);
-        assert_eq!(mask.allow_list().unwrap(), None);
-        mask.set_all(false);
-        assert!(mask.allow_list().unwrap_err().contains("at least one"));
-        mask.0[0][0] = true;
-        mask.0[2][16] = true;
-        mask.0[6][7] = true;
-        assert_eq!(mask.allow_list().unwrap().unwrap(), "GL1C,EL8L,IL9X");
-        mask.set_all(true);
-        assert_eq!(mask.allow_list().unwrap(), None);
-        mask.0[0].pop();
-        assert!(mask.validate_shape().is_err());
+    fn rinex_402_table_order_and_frequency_rows() {
+        // Tables 10–16 in the supplied RINEX 4.02 text, intersected with obscodes.
+        let expected = [
+            ("GPS", "G", vec!["1C 1S 1L 1X 1P 1W 1Y 1M 1N", "2C 2D 2S 2L 2X 2P 2W 2Y 2M 2N", "5I 5Q 5X"]),
+            ("GLONASS", "R", vec!["1C 1P", "4A 4B 4X", "2C 2P", "6A 6B 6X", "3I 3Q 3X"]),
+            ("Galileo", "E", vec!["1A 1B 1C 1X 1Z", "5I 5Q 5X", "7I 7Q 7X", "8I 8Q 8X", "6A 6B 6C 6X 6Z"]),
+            ("QZSS", "J", vec!["1C 1E 1S 1L 1X 1Z", "2S 2L 2X", "5I 5Q 5X 5D 5P 5Z", "6S 6L 6X 6E 6Z"]),
+            ("SBAS", "S", vec!["1C", "5I 5Q 5X"]),
+            ("BDS", "C", vec!["2I 2Q 2X", "1D 1P 1X 1S 1L 1Z", "5D 5P 5X", "7I 7Q 7X 7D 7P 7Z", "8D 8P 8X", "6I 6Q 6X 6D 6P 6Z"]),
+            ("NavIC", "I", vec!["1D 1P 1X", "5A 5B 5C 5X", "9A 9B 9C 9X"]),
+        ];
+        for (group, (name, system, rows)) in GROUPS.iter().zip(expected) {
+            assert_eq!((group.name, group.system), (name, system));
+            assert_eq!(group.rows.iter().map(|row| row.join(" ")).collect::<Vec<_>>(), rows);
+        }
+        let tokens: BTreeSet<_> = GROUPS.iter().flat_map(Group::tokens).collect();
+        assert_eq!(tokens.len(), 116);
+        assert!(tokens.contains("EL8L"));
+        assert!(!tokens.contains("EL8I"));
+        for omitted in ["GL1R", "GL2R", "CL1A", "CL1N", "CL6A"] { assert!(!tokens.contains(omitted)); }
     }
+
     #[test]
-    fn every_choice_has_one_distinct_four_character_parser_token() {
+    fn defaults_exclusions_and_empty_selection() {
         let mut mask = SignalMask::default();
-        mask.0[0][0] = false;
-        let mut tokens: Vec<_> = mask
-            .allow_list()
-            .unwrap()
-            .unwrap()
-            .split(',')
-            .map(str::to_owned)
-            .collect();
-        tokens.push("GL1C".into());
-        assert!(tokens.iter().all(|t| t.len() == 4
-            && t.as_bytes()[1] == b'L'
-            && "GREJSCI".contains(t.chars().next().unwrap())));
-        tokens.sort();
-        tokens.dedup();
-        assert_eq!(tokens.len(), 108);
-        assert!(tokens.contains(&"EL8L".into()));
-        assert!(!tokens.contains(&"EL8I".into()));
+        assert_eq!(mask.exclude_list().unwrap(), None);
+        mask.set_checked(&GROUPS[0], "1C", false);
+        mask.set_checked(&GROUPS[2], "8I", false);
+        mask.set_checked(&GROUPS[6], "9X", false);
+        assert_eq!(mask.exclude_list().unwrap().unwrap(), "GL1C,EL8L,IL9X");
+        mask.set_all(false);
+        assert!(mask.exclude_list().unwrap_err().contains("at least one"));
+        mask.set_all(true);
+        assert_eq!(mask, SignalMask::default());
+    }
+
+    #[test]
+    fn legacy_indices_migrate_by_token_including_reordered_and_new_codes() {
+        let mut values = LEGACY_CODES.map(|(_, codes)| vec![true; codes.len()]);
+        values[0][1] = false; // old GPS 1P, now column 5
+        values[2][16] = false; // old Galileo 8L, now labelled 8I
+        values[5][3] = false; // old BDS 6I, moved to the last frequency
+        let mask: SignalMask = serde_json::from_value(serde_json::to_value(values).unwrap()).unwrap();
+        assert_eq!(mask.exclude_list().unwrap().unwrap(), "GL1P,EL8L,CL6I");
+        assert!(mask.checked(&GROUPS[0], "1X"));
+        assert!(mask.checked(&GROUPS[3], "1E"));
+        assert!(mask.checked(&GROUPS[5], "1S"));
+        assert!(mask.checked(&GROUPS[6], "1D"));
+        let saved = serde_json::to_value(&mask).unwrap();
+        assert_eq!(saved, serde_json::json!({"unchecked":["CL6I", "EL8L", "GL1P"]}));
+        assert_eq!(serde_json::from_value::<SignalMask>(saved).unwrap(), mask);
+    }
+
+    #[test]
+    fn removed_default_codes_are_dropped_but_exclusions_and_unknown_tokens_fail() {
+        let values = LEGACY_CODES.map(|(_, codes)| vec![true; codes.len()]);
+        assert_eq!(serde_json::from_value::<SignalMask>(serde_json::to_value(&values).unwrap()).unwrap(), SignalMask::default());
+        for (index, token) in [(12, "CL1A"), (13, "CL1N"), (23, "CL6A")] {
+            let mut old = values.clone();
+            old[5][index] = false;
+            let error = serde_json::from_value::<SignalMask>(serde_json::to_value(old).unwrap()).unwrap_err().to_string();
+            assert!(error.contains(token), "{error}");
+        }
+        for json in [r#"{"unchecked":["GL1R"]}"#, r#"{"unchecked":["EL8I"]}"#,
+            "[[],[],[],[],[],[],[]]"] {
+            assert!(serde_json::from_str::<SignalMask>(json).is_err());
+        }
     }
 }

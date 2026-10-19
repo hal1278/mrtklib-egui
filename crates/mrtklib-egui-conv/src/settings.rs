@@ -129,7 +129,7 @@ impl Default for ConvertOptions {
 }
 impl ConvertOptions {
     pub fn validate(&self) -> Result<(), String> {
-        self.signal_mask.allow_list()?;
+        self.signal_mask.exclude_list()?;
         if !VERSIONS.contains(&self.version.as_str()) || !(1..=5).contains(&self.frequencies) {
             return Err("invalid RINEX version or frequency count".into());
         }
@@ -223,7 +223,7 @@ pub(crate) fn load(path: &Path) -> (Settings, Option<String>) {
         {
             return Err("invalid RINEX version or frequency count".into());
         }
-        settings.options.signal_mask.validate_shape()?;
+        settings.options.signal_mask.validate_tokens()?;
         Ok(settings)
     });
     match result {
