@@ -12,6 +12,14 @@ use mrtklib_egui_common::layout::{
 };
 
 pub(crate) const INITIAL_SIZE: [f32; 2] = [760.0, 700.0];
+const ACTIONS: [&str; 6] = [
+    "Convert",
+    "Abort",
+    "Options...",
+    "Plot...",
+    "Process...",
+    "Exit",
+];
 const INTERVALS: [&str; 12] = [
     "0", "0.05", "0.1", "0.2", "0.25", "0.5", "1", "5", "10", "15", "30", "60",
 ];
@@ -245,7 +253,7 @@ impl Conv {
                 });
                 ui.group(|ui| {
                     ui.label("Satellite Systems");
-                    ui.horizontal(|ui| { for (checked, (label, _)) in draft.systems.iter_mut().zip(SYSTEMS) { ui.checkbox(checked, label); } });
+                    ui.horizontal(|ui| { for (label, code) in SYSTEMS { ui.checkbox(draft.system_mut(code), label); } });
                 });
                 ui.vertical(|ui| {
                     fields(ui, "Excluded Satellites", std::slice::from_mut(&mut draft.excluded), 3.0 * field_width + ui.spacing().item_spacing.x * 2.0);
@@ -287,29 +295,31 @@ impl Conv {
         let mut ok = false;
         let mut cancel = false;
         layout::modal(ctx, egui::Id::new("signal mask")).show(ctx, |ui| {
-            let width = GROUPS
-                .iter()
-                .map(|group| {
-                    group
-                        .codes
-                        .iter()
-                        .map(|code| checkbox_width(ui, code) + ui.spacing().item_spacing.x)
-                        .sum::<f32>()
-                        + egui::Frame::group(ui.style()).total_margin().sum().x
-                })
-                .fold(0.0, f32::max);
+            let cell_width = mask_cell_width(ui);
+            let width = mask_width(ui);
             ui.set_width(width.min(layout::modal_size(ui).x));
             ui.set_max_height(layout::modal_size(ui).y);
             ui.heading("Signal Mask");
             layout::modal_body(ui, width, |ui| {
-                for (values, group) in mask.0.iter_mut().zip(&GROUPS) {
+                for group in &GROUPS {
                     ui.group(|ui| {
                         ui.label(group.name);
-                        ui.horizontal(|ui| {
-                            for (checked, code) in values.iter_mut().zip(group.codes) {
-                                ui.checkbox(checked, *code);
-                            }
-                        });
+                        for row in group.rows {
+                            ui.horizontal(|ui| {
+                                for code in *row {
+                                    let mut checked = mask.checked(group, code);
+                                    if ui
+                                        .add_sized(
+                                            egui::vec2(cell_width, row_height(ui)),
+                                            egui::Checkbox::new(&mut checked, *code),
+                                        )
+                                        .changed()
+                                    {
+                                        mask.set_checked(group, code, checked);
+                                    }
+                                }
+                            });
+                        }
                     });
                 }
                 if let Some(error) = &self.mask_error {
@@ -328,7 +338,7 @@ impl Conv {
             });
         });
         if ok {
-            match mask.allow_list() {
+            match mask.exclude_list() {
                 Ok(_) => {
                     if let Some(options) = &mut self.options {
                         options.signal_mask = mask.clone();
@@ -495,42 +505,49 @@ impl Conv {
             || self.file_dialog.is_some();
         egui::CentralPanel::default().show(ui, |ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-            let form = egui::ScrollArea::vertical()
-                .id_salt("main form")
-                .max_height((ui.available_height() - footer_height(ui)).max(row_height(ui)))
-                .show(ui, |ui| {
-                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                    ui.add_enabled_ui(!locked, |ui| self.main_controls(ui));
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(!locked, egui::Button::new("Convert"))
-                            .clicked()
-                        {
-                            self.controller.convert();
-                        }
-                        ui.add_enabled(false, egui::Button::new("Abort"))
-                            .on_disabled_hover_text("cancel needs a progress mode in MRTKLIB");
-                        if ui
-                            .add_enabled(!locked, egui::Button::new("Options..."))
-                            .clicked()
-                        {
-                            self.options = Some(self.controller.settings.options.clone());
-                            self.options_error = None;
-                        }
-                        for label in ["Plot...", "Process..."] {
-                            ui.add_enabled(false, egui::Button::new(label))
-                                .on_disabled_hover_text("later");
-                        }
-                        if ui
-                            .add_enabled(!self.controller.closing, egui::Button::new("Exit"))
-                            .clicked()
-                        {
-                            self.controller.request_close();
-                            ctx.request_repaint();
-                        }
+            let form = layout::scroll_area(
+                ui,
+                egui::ScrollArea::vertical()
+                    .id_salt("main form")
+                    .min_scrolled_height(0.0)
+                    .max_height((ui.available_height() - footer_height(ui)).max(0.0)),
+                [true, true],
+                |ui| {
+                    ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                        node.set_label("Conversion form")
                     });
-                });
+                    ui.add_enabled_ui(!locked, |ui| self.main_controls(ui));
+                },
+            );
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(!locked, egui::Button::new("Convert"))
+                    .clicked()
+                {
+                    self.controller.convert();
+                }
+                ui.add_enabled(false, egui::Button::new("Abort"))
+                    .on_disabled_hover_text("cancel needs a progress mode in MRTKLIB");
+                if ui
+                    .add_enabled(!locked, egui::Button::new("Options..."))
+                    .clicked()
+                {
+                    self.options = Some(self.controller.settings.options.clone());
+                    self.options_error = None;
+                }
+                for label in ["Plot...", "Process..."] {
+                    ui.add_enabled(false, egui::Button::new(label))
+                        .on_disabled_hover_text("later");
+                }
+                if ui
+                    .add_enabled(!self.controller.closing, egui::Button::new("Exit"))
+                    .clicked()
+                {
+                    self.controller.request_close();
+                    ctx.request_repaint();
+                }
+            });
             layout::minimum_window_size(
                 ui,
                 egui::vec2(minimum_width, form.content_size.y + footer_height(ui))
@@ -540,27 +557,66 @@ impl Conv {
             ui.separator();
             ui.add(egui::Label::new(&view.message).truncate())
                 .on_hover_text(&view.message);
-            egui::ScrollArea::both()
-                .id_salt("stderr")
-                .max_height(
-                    (ui.available_height() - row_height(ui) - ui.spacing().item_spacing.y * 2.0)
-                        .max(0.0),
+            // Measure the displayed command before laying out either bottom area.
+            // Long words fall back to character boundaries.
+            let margin = ui.spacing().scroll.content_margin.sum();
+            let width = (ui.available_width() - margin.x).max(0.0);
+            let full = wrapped_preview(ui, self.controller.preview(), width);
+            let between = separator_height(ui) + ui.spacing().item_spacing.y * 2.0;
+            let preview_budget = (ui.available_height() - log_height(ui) - between).max(0.0);
+            let scrolling = full.size().y + margin.y > preview_budget;
+            let galley = if scrolling {
+                wrapped_preview(
+                    ui,
+                    self.controller.preview(),
+                    (width - ui.spacing().scroll.allocated_width()).max(0.0),
                 )
-                .stick_to_bottom(true)
-                .show(ui, |ui| {
+            } else {
+                full
+            };
+            let preview_height = (galley.size().y + margin.y).min(preview_budget);
+            let log_height = (ui.available_height() - between - preview_height).max(log_height(ui));
+            layout::scroll_area(
+                ui,
+                egui::ScrollArea::both()
+                    .id_salt("stderr")
+                    .min_scrolled_height(0.0)
+                    .max_height(log_height)
+                    .stick_to_bottom(true),
+                [false, false],
+                |ui| {
+                    ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                        node.set_label("Conversion log")
+                    });
                     if view.dropped > 0 {
                         ui.label(format!("{} older output lines dropped", view.dropped));
                     }
                     for line in view.lines {
                         ui.monospace(line);
                     }
-                });
+                },
+            );
             ui.separator();
-            egui::ScrollArea::horizontal()
-                .id_salt("command preview")
-                .show(ui, |ui| {
-                    ui.monospace(self.controller.preview());
-                });
+            layout::scroll_area(
+                ui,
+                egui::ScrollArea::vertical()
+                    .id_salt("command preview")
+                    .horizontal_scroll_offset(0.0)
+                    .min_scrolled_height(0.0)
+                    .max_height(preview_height)
+                    .scroll_bar_visibility(if scrolling {
+                        egui::scroll_area::ScrollBarVisibility::AlwaysVisible
+                    } else {
+                        egui::scroll_area::ScrollBarVisibility::AlwaysHidden
+                    }),
+                [false, true],
+                |ui| {
+                    ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                        node.set_label("Command preview")
+                    });
+                    ui.add(egui::Label::new(galley).selectable(true));
+                },
+            );
         });
         self.dialogs(&ctx);
     }
@@ -603,15 +659,7 @@ impl Conv {
         let directory =
             layout::row_width(ui, &[checkbox_width(ui, "Output Directory"), path, browse]);
         let output = layout::row_width(ui, &[output_label_width(ui), path, browse]);
-        let actions = [
-            "Convert",
-            "Abort",
-            "Options...",
-            "Plot...",
-            "Process...",
-            "Exit",
-        ]
-        .map(|label| button_size(ui, &[label]).x);
+        let actions = ACTIONS.map(|label| button_size(ui, &[label]).x);
         [
             times.iter().sum::<f32>() + gap,
             interval,
@@ -722,11 +770,78 @@ fn output_label_width(ui: &egui::Ui) -> f32 {
         + ui.spacing().icon_width
         + ui.spacing().icon_spacing
 }
+fn line_height(ui: &egui::Ui, text: &str, style: egui::TextStyle) -> f32 {
+    egui::WidgetText::from(text)
+        .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, style)
+        .size()
+        .y
+}
+
+fn separator_height(ui: &egui::Ui) -> f32 {
+    ui.style()
+        .separator_style(&Default::default(), Default::default())
+        .spacing
+}
+
+fn wrapped_preview(ui: &egui::Ui, text: &str, width: f32) -> std::sync::Arc<egui::Galley> {
+    egui::WidgetText::from(egui::RichText::new(text).monospace()).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Wrap),
+        width,
+        egui::TextStyle::Monospace,
+    )
+}
+
+fn preview_height(ui: &egui::Ui) -> f32 {
+    // A single visible preview line is part of the native minimum. The complete
+    // wrapped value uses the remaining space, then scrolls rather than growing it.
+    line_height(ui, "Ag", egui::TextStyle::Monospace) + ui.spacing().scroll.content_margin.sum().y
+}
+
+fn log_height(ui: &egui::Ui) -> f32 {
+    line_height(ui, "Ag", egui::TextStyle::Monospace) * 4.0
+        + ui.spacing().item_spacing.y * 3.0
+        + ui.spacing().scroll.content_margin.sum().y
+        + ui.spacing().scroll.allocated_width()
+}
+
 fn footer_height(ui: &egui::Ui) -> f32 {
-    // Message, four log lines plus the command-preview line, and the intervening gaps.
-    ui.text_style_height(&egui::TextStyle::Body)
-        + ui.text_style_height(&egui::TextStyle::Monospace) * 5.0
-        + ui.spacing().item_spacing.y * 8.0
+    let actions = ACTIONS
+        .iter()
+        .map(|label| line_height(ui, label, egui::TextStyle::Button))
+        .fold(0.0, f32::max)
+        + ui.spacing().button_padding.y * 2.0;
+    // Fixed actions, message, four log lines and preview; three separators.
+    // Eight top-level items have seven gaps, and four log lines have three.
+    actions.max(ui.spacing().interact_size.y)
+        + line_height(ui, "Ag", egui::TextStyle::Body)
+        + log_height(ui)
+        + preview_height(ui)
+        + separator_height(ui) * 3.0
+        + ui.spacing().item_spacing.y * 7.0
+}
+
+fn mask_cell_width(ui: &egui::Ui) -> f32 {
+    GROUPS
+        .iter()
+        .flat_map(|group| group.rows)
+        .flat_map(|row| row.iter())
+        .map(|code| checkbox_width(ui, code))
+        .fold(ui.spacing().interact_size.x, f32::max)
+}
+
+fn mask_width(ui: &egui::Ui) -> f32 {
+    let cell = mask_cell_width(ui);
+    let widest = GROUPS
+        .iter()
+        .flat_map(|group| group.rows)
+        .map(|row| {
+            cell * row.len() as f32
+                + ui.spacing().item_spacing.x * row.len().saturating_sub(1) as f32
+        })
+        .fold(0.0, f32::max)
+        + egui::Frame::group(ui.style()).total_margin().sum().x;
+    options_width(ui).max(widest)
 }
 
 fn short_edit_width(ui: &egui::Ui, typical: &str, siblings: &[f32]) -> f32 {

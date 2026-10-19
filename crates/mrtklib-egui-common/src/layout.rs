@@ -101,24 +101,43 @@ fn modal_body_height(ui: &egui::Ui) -> f32 {
 /// Scroll the measured, non-reflowing body, retaining the heading and footer.
 /// Expose its viewport and scroll extent to accessibility clients as well.
 pub fn modal_body<R>(ui: &mut egui::Ui, width: f32, content: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let body = egui::ScrollArea::both()
-        .id_salt("modal body")
-        .min_scrolled_width(0.0)
-        .min_scrolled_height(0.0)
-        .max_height(modal_body_height(ui))
-        .show(ui, |ui| {
+    scroll_area(
+        ui,
+        egui::ScrollArea::both()
+            .id_salt("modal body")
+            .min_scrolled_width(0.0)
+            .min_scrolled_height(0.0)
+            .max_height(modal_body_height(ui)),
+        [true, true],
+        |ui| {
             ui.set_width(width);
-            let result = content(ui);
-            (ui.unique_id(), result)
-        });
+            content(ui)
+        },
+    )
+    .inner
+}
+
+/// Expose a scrolling body's viewport and extent to accessibility clients.
+pub fn scroll_area<R>(
+    ui: &mut egui::Ui,
+    scroll: egui::ScrollArea,
+    auto_shrink: [bool; 2],
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::scroll_area::ScrollAreaOutput<R> {
+    let body = scroll
+        .auto_shrink(auto_shrink)
+        .show(ui, |ui| (ui.unique_id(), content(ui)));
     ui.ctx().accesskit_node_builder(body.inner.0, |node| {
         node.set_role(egui::accesskit::Role::ScrollView);
         // egui's output retains the viewport from before auto_shrink. The actual
         // allocated viewport is limited by the content on each shrinking axis.
-        let rect = egui::Rect::from_min_size(
-            body.inner_rect.min,
-            body.inner_rect.size().min(body.content_size),
-        );
+        let mut size = body.inner_rect.size();
+        for axis in 0..2 {
+            if auto_shrink[axis] {
+                size[axis] = size[axis].min(body.content_size[axis]);
+            }
+        }
+        let rect = egui::Rect::from_min_size(body.inner_rect.min, size);
         node.set_bounds(egui::accesskit::Rect {
             x0: rect.left().into(),
             y0: rect.top().into(),
@@ -130,7 +149,13 @@ pub fn modal_body<R>(ui: &mut egui::Ui, width: f32, content: impl FnOnce(&mut eg
         node.set_scroll_x_max(f64::from((body.content_size.x - rect.width()).max(0.0)));
         node.set_scroll_y_max(f64::from((body.content_size.y - rect.height()).max(0.0)));
     });
-    body.inner.1
+    egui::scroll_area::ScrollAreaOutput {
+        inner: body.inner.1,
+        id: body.id,
+        state: body.state,
+        content_size: body.content_size,
+        inner_rect: body.inner_rect,
+    }
 }
 
 /// Use style padding for edits as well as buttons.
