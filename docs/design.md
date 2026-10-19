@@ -65,12 +65,13 @@ Measurements are recomputed before layout on every pass, including the first fra
 Dialog margins and scrolling budgets use the parent viewport, frame margins, measured heading/footer heights and shared spacing.
 Modals use measured content sizes and are centred on the parent window.
 Their outer bounds are capped to the parent with a shared-style inset only when the content needs more space.
-Dialog bodies retain their measured row and column geometry at every parent size; controls, paths, explanatory text and validation messages do not wrap or reflow.
+Dialog bodies retain their measured row and column geometry at every parent size; controls, paths and dialog validation messages do not wrap or reflow.
+Plot's shared Map explanations wrap to the dialog's measured control-block width, with the same wrap positions at every parent size.
 The body scrolls on both axes when capped, including its validation message, while the heading and action buttons remain visible.
 This follows RTKPLOT and RTKCONV: reducing the parent must not rearrange their fixed dialog forms.
 The centred area is repainted until its measured content size and placement settle; while it grows, its viewport budget also respects the current distance to the parent's far edges.
 Plot's main toolbar keeps its compact reference layout at the default style and wraps controls when its measured contents need more width; Conv's command preview also wraps to its available width.
-These are the two wrapping main-window elements; other main rows and all dialog rows do not wrap, and long display text scrolls or truncates as specified in each contract below.
+These are the two wrapping main-window elements; other main rows and dialog control rows do not wrap, and long display text scrolls or truncates as specified in each contract below.
 Every application measures its native minimum inner size after fonts are set, publishes it with `ViewportCommand::MinInnerSize` on the first drawing pass, and republishes when the measurement, text styles or pixels per point change.
 An undersized viewport also receives `InnerSize` once per new minimum to grow to it, including after a text-size increase.
 Without it, the operating system would apply the new minimum only on the next manual resize, leaving controls hidden until then.
@@ -223,15 +224,19 @@ Only the toolbar wraps; the status text scrolls horizontally, with the same meas
 ### Plot Options
 
 The centred content-sized modal preserves its three measured label/field columns, shared Lat/Lon/Hgt row and full-block Map section in the order specified in the Options mapping below.
-It measures all labels, choices, numeric text and complete Map note/control rows before drawing, so its internal cells do not depend on the parent's width or a previous Grid pass.
-The body keeps that geometry and scrolls on both axes when capped; validation is its last non-wrapping line.
+It measures control labels, choices and numeric text before drawing; the three-column block determines the Map section and dialog content width, rather than the longest explanatory note or path.
+The Map section's attribution and credit notes, zoom range, terms links, provider caveats, cache notes and section-local errors wrap within that measured width; links remain clickable.
+The URL template, attribution input, cache directory input and read-only resolved cache path stay single-line and scroll horizontally within their own fields.
+The body retains its control geometry and text wrap positions when the parent shrinks and scrolls on both axes when capped; dialog validation is its last non-wrapping line.
 Options stays above the body, with OK then Cancel below it.
 
 ### Plot first-use Map dialog
 
-The centred content-sized modal measures the general explanation and the shared Map section's complete rows, notes and current numeric/path text before drawing.
-Its body contains the explanation, the same Map section as Options, and any validation error as its last non-wrapping line.
-Provider notes, credit rules, cache rows and the notice checkbox retain their measured geometry and never reflow when the parent is capped; the body scrolls on both axes through the shared modal helper.
+The centred content-sized modal uses the same measured three-column control-block width as Plot Options for the same draft and text styles.
+Its body contains the general explanation wrapped to that width, the same Map section as Options, and any dialog validation error as its last non-wrapping line.
+Explanatory text and section-local messages wrap to the section's control width, while URL, attribution and directory fields retain single-line horizontal scrolling and links remain clickable.
+Neither the explanation nor the notes enlarge the dialog; their wrap positions and control geometry depend only on the dialog's measured controls and never reflow when the parent is capped.
+The body scrolls on both axes through the shared modal helper.
 Enable Map stays above the body, with OK then Cancel visible in the footer.
 OK validates and applies the draft; Cancel discards it and leaves Map off.
 
@@ -740,6 +745,8 @@ References prefixed `rtktrace/` use the `hal1278/rtktrace` repository at commit 
   The logical content grows with font size and label/choice text rather than enforcing a pixel-width limit.
   The centred dialog caps its visible body to the parent window with style margins and scrolls that content when needed.
   Each Map input occupies the full measured width of the three-column block, with its label above it.
+  Explanatory Map text wraps to that block width, including provider and cache notes, credit rules and section-local errors, while fixed-format fields scroll horizontally within one line.
+  The first-use dialog uses that same measured block width and wrap positions independently of the parent window.
   The column assignment, row order and rough proportions follow `plotopt.dfm` (label/field Left 12/102, 193/283, 373/467); those pixel coordinates are reference information only and are never literal layout dimensions.
   Omitted options leave no placeholder rows.
   The mapping below numbers the compacted rows within each column.
@@ -1102,6 +1109,7 @@ Headless main-window callbacks receive a root UI spanning the viewport, matching
 The harness implements `InnerSize` but does not implement native `MinInnerSize`; tests exercise the explicit growth command and assert row order, containment and usable plot frames at the resulting bound.
 Modal-only harnesses exercise smaller parents independently of the native main minimum, as can also happen when available display space is restricted.
 The first-use Map dialog is checked at default and 1.6× text sizes for every preset, including centred containment, both-axis scrolling without reflow and validation after the shared Map fields.
+Both Map dialogs are checked for notes wrapping within the same measured control-block width, fixed-format fields retaining single-line horizontal scrolling, long section errors, clickable wrapped links and unchanged text geometry after the parent shrinks.
 Cursor tests retain both LLH and ENU for absolute epochs and latitude/longitude with E/N for absolute ground-track pointers at both text scales, even when the rendered line exceeds the status-column clip.
 The narrower test window is derived from the rendered galley width so the overflow assertion does not depend on platform font metrics.
 Settings compatibility tests load both values of the retired `cursor_llh` field and verify that saving omits it.

@@ -2225,7 +2225,12 @@ fn options_layout(h: &Harness<'_, PlotApp>) -> egui::Vec2 {
             28
         } else {
             26
-        },
+        } + usize::from(
+            h.state()
+                .controller
+                .cache_path(h.state().options.as_ref().unwrap())
+                .is_ok()
+        ),
         "all Options controls must be inside the dialog"
     );
     let mut widgets = controls.clone();
@@ -2331,7 +2336,15 @@ fn options_layout(h: &Harness<'_, PlotApp>) -> egui::Vec2 {
         .filter(|(role, _)| *role == Role::TextInput)
         .map(|(_, r)| *r)
         .collect();
-    assert_eq!(fields.len(), 3);
+    assert_eq!(
+        fields.len(),
+        3 + usize::from(
+            h.state()
+                .controller
+                .cache_path(h.state().options.as_ref().unwrap())
+                .is_ok()
+        )
+    );
     for field in &fields[..2] {
         assert!((field.left() - block.left()).abs() <= tolerance);
         assert!((field.right() - block.right()).abs() <= tolerance);
@@ -2920,6 +2933,219 @@ mod layout_contract {
             }
         }
     }
+    #[test]
+    fn map_notes_wrap_at_the_same_control_width_in_both_dialogs() {
+        use crate::map_presets::Preset;
+        use egui::accesskit::Role;
+        for scale in [1.0, 1.6] {
+            for preset in Preset::ALL {
+                let mut previous_width = None::<f32>;
+                for first_use in [false, true] {
+                    let mut styled = false;
+                    let mut app =
+                        PlotApp::with_controller(Controller::fixture(crate::reader::synthetic()));
+                    let draft = Options {
+                        tile_preset: preset,
+                        tile_url: format!(
+                            "http://localhost/{{z}}/{{x}}/{{y}}?key={}",
+                            "long-value".repeat(50)
+                        ),
+                        tile_attribution:
+                            "Custom attribution with provider terms and credit information. "
+                                .repeat(30),
+                        cache_directory: std::env::temp_dir()
+                            .join("long cache directory ".repeat(60))
+                            .to_string_lossy()
+                            .into_owned(),
+                        ..Default::default()
+                    };
+                    if first_use {
+                        app.map_notice = Some(draft.clone());
+                    } else {
+                        app.options = Some(draft.clone());
+                    }
+                    app.map_section.cache_required_note = true;
+                    let name = if first_use {
+                        "map notice"
+                    } else {
+                        "plot options"
+                    };
+                    let mut h = Harness::builder()
+                        .with_pixels_per_point(1.5)
+                        .with_size(egui::vec2(INITIAL_SIZE[0], INITIAL_SIZE[1]) * (2.0 * scale))
+                        .build_ui_state(
+                            move |ui, app: &mut PlotApp| {
+                                if !styled {
+                                    mrtklib_egui_common::setup(ui.ctx());
+                                    ui.ctx().all_styles_mut(|style| {
+                                        for font in style.text_styles.values_mut() {
+                                            font.size *= scale;
+                                        }
+                                    });
+                                    styled = true;
+                                }
+                                let draft = if first_use {
+                                    app.map_notice.as_ref()
+                                } else {
+                                    app.options.as_ref()
+                                }
+                                .unwrap();
+                                let labels: Vec<_> = SIZES.iter().map(u32::to_string).collect();
+                                let choices: Vec<_> = labels.iter().map(String::as_str).collect();
+                                let width =
+                                    OptionCells::measure(ui, draft, &choices).block_width(ui);
+                                ui.ctx().data_mut(|d| {
+                                    d.insert_temp(egui::Id::new("map control width"), width)
+                                });
+                                if first_use {
+                                    app.map_notice_dialog(ui.ctx());
+                                } else {
+                                    app.options_dialog(ui.ctx());
+                                }
+                            },
+                            app,
+                        );
+                    h.run();
+                    let tolerance = 2.0 / h.ctx.pixels_per_point();
+                    let width: f32 = h
+                        .ctx
+                        .data(|d| d.get_temp(egui::Id::new("map control width")))
+                        .unwrap();
+                    let full = modal_layout(&h, name);
+                    assert_modal_contained(&h, &full);
+                    assert!(full.extent.max_elem() <= tolerance);
+                    assert!(
+                        (full.viewport.width() - width).abs() <= tolerance,
+                        "notes must not enlarge {name}"
+                    );
+                    if let Some(previous) = previous_width {
+                        assert!((width - previous).abs() <= tolerance);
+                    }
+                    previous_width = Some(width);
+                    let fields: Vec<_> = h.query_all(By::new().role(Role::TextInput)).collect();
+                    assert_eq!(fields.len(), if preset == Preset::Custom { 4 } else { 2 });
+                    let resolved = h.get_by_label("Resolved cache directory").rect();
+                    assert!((resolved.width() - width).abs() <= tolerance);
+                    assert!(
+                        h.get_by_label("Resolved cache directory")
+                            .accesskit_node()
+                            .data()
+                            .is_read_only()
+                    );
+                    if preset == Preset::Custom {
+                        for label in ["Tile URL ({z}/{x}/{y})", "Tile attribution"] {
+                            assert!(
+                                (h.get_by_label(label).rect().width() - width).abs() <= tolerance
+                            );
+                        }
+                    }
+                    let origin = full.viewport.min;
+                    let notes: Vec<_> = h
+                        .query_all(
+                            By::new()
+                                .predicate(|node| matches!(node.role(), Role::Label | Role::Link)),
+                        )
+                        .filter(|node| node.rect().top() >= h.get_by_label("Map").rect().bottom())
+                        .map(|node| {
+                            (
+                                node.accesskit_node().locate().0,
+                                node.accesskit_node()
+                                    .label()
+                                    .or_else(|| {
+                                        node.accesskit_node().data().value().map(str::to_owned)
+                                    })
+                                    .unwrap_or_default(),
+                                node.rect().translate(-origin.to_vec2()),
+                            )
+                        })
+                        .collect();
+                    for (_, text, rect) in &notes {
+                        assert!(
+                            rect.left() >= -tolerance && rect.right() <= width + tolerance,
+                            "{name} note {text:?} exceeds fields: {rect:?} / {width}"
+                        );
+                    }
+                    let mut wrapped = false;
+                    for text in rendered_text_shapes(&h) {
+                        if (text.galley.text().starts_with("Zoom ")
+                            && text.galley.text().contains(':'))
+                            || text.galley.text().starts_with("Attribution: ")
+                        {
+                            assert!(text.galley.size().x <= width + tolerance);
+                            wrapped |= text.galley.rows.len() > 1;
+                        }
+                        if first_use && text.galley.text() == crate::map_presets::MAP_NOTES {
+                            assert!(text.galley.job.wrap.max_width <= width + tolerance);
+                        }
+                        if text.galley.text() == draft.tile_url
+                            || text.galley.text() == draft.tile_attribution
+                            || text.galley.text() == draft.cache_directory
+                            || text.galley.text().starts_with("Cache: ")
+                        {
+                            assert_eq!(
+                                text.galley.rows.len(),
+                                1,
+                                "fixed-format fields stay single-line"
+                            );
+                        }
+                    }
+                    if matches!(
+                        preset,
+                        Preset::GsiPale | Preset::GsiStandard | Preset::Custom
+                    ) {
+                        assert!(wrapped, "long credits and attribution must wrap");
+                    }
+                    let links: Vec<_> = h
+                        .query_all(By::new().role(Role::Link))
+                        .map(|node| {
+                            (
+                                node.accesskit_node().locate().0,
+                                node.accesskit_node().label().unwrap(),
+                                node.rect().translate(-origin.to_vec2()),
+                            )
+                        })
+                        .collect();
+                    if preset != Preset::Custom {
+                        assert_eq!(links.len(), 2);
+                        assert!(
+                            h.get(By::new().role(Role::Link).label("Provider terms"))
+                                .rect()
+                                .width()
+                                <= width
+                        );
+                    }
+                    h.set_size(full.outer.size() * 0.75);
+                    h.run();
+                    let capped = modal_layout(&h, name);
+                    assert_modal_contained(&h, &capped);
+                    assert!(capped.extent.x > 0.0 && capped.extent.y > 0.0);
+                    assert_no_modal_reflow(&full, &capped, tolerance);
+                    let body = h
+                        .get(By::new().predicate(|node| {
+                            node.locate().0 == egui::Id::new(name).accesskit_id()
+                        }))
+                        .get(By::new().role(Role::ScrollView));
+                    let data = body.accesskit_node();
+                    let origin = body.rect().min
+                        - egui::vec2(
+                            data.data().scroll_x().unwrap_or_default() as f32,
+                            data.data().scroll_y().unwrap_or_default() as f32,
+                        );
+                    for (id, label, rect) in notes.into_iter().chain(links) {
+                        let node = h.get(By::new().predicate(|node| node.locate().0 == id));
+                        let current = node.rect().translate(-origin.to_vec2());
+                        assert!(
+                            (current.min - rect.min).abs().max_elem() <= tolerance
+                                && (current.size() - rect.size()).abs().max_elem() <= tolerance,
+                            "wrapped note reflowed after parent resize: {label}"
+                        );
+                    }
+                    assert!(h.state().tiles.status().is_empty());
+                }
+            }
+        }
+    }
+
     #[test]
     fn first_use_notice_keeps_its_measured_layout_when_capped() {
         for scale in [1.0, 1.6] {

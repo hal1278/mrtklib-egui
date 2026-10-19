@@ -1235,14 +1235,7 @@ impl PlotApp {
             let mark_labels: Vec<_> = SIZES.iter().map(u32::to_string).collect();
             let mark_choices: Vec<_> = mark_labels.iter().map(String::as_str).collect();
             let cells = OptionCells::measure(ui, draft, &mark_choices);
-            let width = (3.0 * cells.row_width(ui) + ui.spacing().item_spacing.x * 2.0).max(
-                MapSection::measured_width(
-                    ui,
-                    draft,
-                    cache_path.as_ref().unwrap(),
-                    self.tiles.disk_size_at(cache_path.as_ref().unwrap()),
-                ),
-            );
+            let width = cells.block_width(ui);
             ui.set_width(width.min(layout::modal_size(ui).x));
             ui.heading("Options");
             let error = self.options_error.as_ref().map(|e| mask(e, &[]));
@@ -1465,18 +1458,13 @@ impl PlotApp {
         let mut ok = false;
         let mut cancel = false;
         layout::modal(ctx, egui::Id::new("map notice")).show(ctx, |ui| {
-            let width = text_width(ui, crate::map_presets::MAP_NOTES, egui::TextStyle::Body).max(
-                MapSection::measured_width(
-                    ui,
-                    draft,
-                    cache_path.as_ref().unwrap(),
-                    self.tiles.disk_size_at(cache_path.as_ref().unwrap()),
-                ),
-            );
+            let mark_labels: Vec<_> = SIZES.iter().map(u32::to_string).collect();
+            let mark_choices: Vec<_> = mark_labels.iter().map(String::as_str).collect();
+            let width = OptionCells::measure(ui, draft, &mark_choices).block_width(ui);
             ui.set_width(width.min(layout::modal_size(ui).x));
             ui.heading("Enable Map");
             layout::modal_body(ui, width, |ui| {
-                ui.label(crate::map_presets::MAP_NOTES);
+                ui.add(egui::Label::new(crate::map_presets::MAP_NOTES).wrap());
                 if self.map_section.show(
                     ui,
                     draft,
@@ -2583,6 +2571,9 @@ impl OptionCells {
 
     fn row_width(&self, ui: &egui::Ui) -> f32 {
         self.label_width + ui.spacing().item_spacing.x + self.field_width
+    }
+    fn block_width(&self, ui: &egui::Ui) -> f32 {
+        3.0 * self.row_width(ui) + ui.spacing().item_spacing.x * 2.0
     }
 
     fn label(&self, ui: &mut egui::Ui, text: &str) -> egui::Response {
