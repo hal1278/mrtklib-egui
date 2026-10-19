@@ -468,8 +468,10 @@ mod layout_contract {
             h.run();
             let mask = modal_layout(&h, "signal mask");
             let tolerance = 2.0 / h.ctx.pixels_per_point();
+            // Options sets the width unless a frequency row is wider with this
+            // platform's font; then the widest row sets it, with no surplus.
             assert!(
-                (mask.outer.width() - options.outer.width()).abs() <= tolerance,
+                mask.outer.width() + tolerance >= options.outer.width(),
                 "mask {:?}, Options {:?}",
                 mask.outer,
                 options.outer
@@ -509,6 +511,20 @@ mod layout_contract {
                 }
             }
             assert_eq!(index, checks.len());
+            if mask.outer.width() > options.outer.width() + tolerance {
+                let style = h.ctx.global_style();
+                let inset = egui::Frame::group(&style).total_margin().right
+                    + egui::Frame::popup(&style).total_margin().right;
+                let widest = checks
+                    .iter()
+                    .map(|check| check.rect().right())
+                    .fold(f32::NEG_INFINITY, f32::max);
+                assert!(
+                    (mask.outer.right() - inset - widest).abs() <= tolerance,
+                    "mask {:?} wider than its widest row ending at {widest}",
+                    mask.outer
+                );
+            }
         }
     }
     #[test]
