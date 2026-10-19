@@ -33,10 +33,6 @@ pub(crate) struct PlotApp {
     scroll_drag_offset: Option<f32>,
     hovered: Option<(usize, usize)>,
     cursor: Option<(usize, [f64; 2])>,
-    status_width: f32,
-    /// Last LLH/ENU fit decision with the width and sample revision it was made for.
-    coordinate_fit: Option<(f32, u64, bool)>,
-    status_measure: Option<(egui::Painter, egui::FontId)>,
     info_open: bool,
     errors: Vec<String>,
     rate_drafts: [String; 2],
@@ -139,9 +135,6 @@ impl PlotApp {
             scroll_drag_offset: None,
             hovered: None,
             cursor: None,
-            status_width: INITIAL_SIZE[0],
-            coordinate_fit: None,
-            status_measure: None,
             info_open: false,
             errors: Vec::new(),
             rate_drafts: Default::default(),
@@ -309,7 +302,7 @@ impl PlotApp {
                 .find(|s| s.index == index)
                 .map_or_else(
                     || "[1-2] no matched epoch".to_owned(),
-                    |s| self.sample_status(&s).0,
+                    |s| self.sample_status(&s),
                 );
             return vec![line];
         }
@@ -317,7 +310,7 @@ impl PlotApp {
         let Some(current) = c.all_samples[primary].iter().find(|s| s.index == index) else {
             return vec![];
         };
-        let mut lines = vec![self.sample_status(current).0];
+        let mut lines = vec![self.sample_status(current)];
         if primary == 0 && c.selection.data[1] {
             let companion = c.all_samples[1]
                 .iter()
@@ -325,7 +318,7 @@ impl PlotApp {
                 .min_by_key(|s| (s.time_ns - current.time_ns).abs());
             lines.push(companion.map_or_else(
                 || "[2] no epoch within 0.05 s".to_owned(),
-                |s| self.sample_status(s).0,
+                |s| self.sample_status(s),
             ));
         }
         lines
@@ -1432,7 +1425,7 @@ impl PlotApp {
     }
     #[cfg(test)]
     fn epoch_text(&self) -> String {
-        self.cursor_status(self.hovered).0
+        self.cursor_status(self.hovered)
     }
     /// A quality occurs in the shown data (hidden qualities included, so their buttons stay).
     fn present_quality(&self, q: usize) -> bool {
@@ -1442,7 +1435,7 @@ impl PlotApp {
             .copied()
             .unwrap_or(false)
     }
-    fn cursor_status(&self, epoch: Option<(usize, usize)>) -> (String, bool) {
+    fn cursor_status(&self, epoch: Option<(usize, usize)>) -> String {
         if let Some((source, index)) = epoch
             && let Some(s) = self
                 .controller
@@ -1456,11 +1449,16 @@ impl PlotApp {
         self.pointer_status()
     }
     /// Status text of one epoch: `[label] time  coordinates or NS/AGE/RATIO  Q=n`.
-    fn sample_status(&self, s: &Sample) -> (String, bool) {
+    fn sample_status(&self, s: &Sample) -> String {
         let o = &self.controller.settings.options;
         let (source, index) = (s.source, s.index);
-        {
-            let label = source_label(source);
+        let label = source_label(source);
+        let values = if self.controller.settings.plot == 2 {
+            format!(
+                "NS={:.0} AGE={:.2} s RATIO={:.1}",
+                s.nsat[0], s.nsat[1], s.nsat[2]
+            )
+        } else {
             let mut enu = format!("E={:.4} N={:.4} U={:.4} m", s.enu[0], s.enu[1], s.enu[2]);
             if source == 2
                 && self.controller.settings.height
@@ -1473,26 +1471,17 @@ impl PlotApp {
                 .flatten()
                 .filter(|d| !d.relative)
                 .map(|d| llh_text(ecef_to_llh(d.points[index].position), o.dms));
-            let prefix = format!(
-                "[{label}] {} {}  ",
-                time::format(s.time, o.week_time, true),
-                time_label(o)
-            );
-            let suffix = format!("  Q={}", s.quality);
-            let (values, both_shown) = if self.controller.settings.plot == 2 {
-                let values = format!(
-                    "NS={:.0} AGE={:.2} s RATIO={:.1}",
-                    s.nsat[0], s.nsat[1], s.nsat[2]
-                );
-                (values, false)
-            } else {
-                self.coordinates(&prefix, llh, enu, &suffix)
-            };
-            (format!("{prefix}{values}{suffix}"), both_shown)
-        }
+            status_coordinates(llh, enu)
+        };
+        format!(
+            "[{label}] {} {}  {values}  Q={}",
+            time::format(s.time, o.week_time, true),
+            time_label(o),
+            s.quality
+        )
     }
     /// Status text of the pointer position when it is not on an epoch.
-    fn pointer_status(&self) -> (String, bool) {
+    fn pointer_status(&self) -> String {
         let o = &self.controller.settings.options;
         if let Some((panel, [x, y])) = self.cursor {
             let text = if self.controller.settings.plot == 0 {
@@ -1503,7 +1492,7 @@ impl PlotApp {
                     let llh = ecef_to_llh(enu_to_ecef([x, y, 0.0], origin.position));
                     latlon_text(llh, o.dms)
                 });
-                return self.coordinates("", llh, format!("E={x:.4} N={y:.4} m"), "");
+                return status_coordinates(llh, format!("E={x:.4} N={y:.4} m"));
             } else {
                 let (label, unit) = if self.controller.settings.plot == 1 {
                     (
@@ -1530,41 +1519,9 @@ impl PlotApp {
                     time_label(o)
                 )
             };
-            return (text, false);
+            return text;
         }
-        (String::new(), false)
-    }
-    /// Both LLH and ENU when they fit the status width, else the chosen one.
-    fn coordinates(
-        &self,
-        prefix: &str,
-        llh: Option<String>,
-        enu: String,
-        suffix: &str,
-    ) -> (String, bool) {
-        let Some(llh) = llh else {
-            return (enu, false);
-        };
-        let both = format!("{llh}  {enu}");
-        // Measure with the actual status font; no character-count width heuristic.
-        if self.status_text_width(&format!("{prefix}{both}{suffix}")) <= self.status_width {
-            (both, true)
-        } else if self.controller.settings.cursor_llh {
-            (llh, false)
-        } else {
-            (enu, false)
-        }
-    }
-    fn status_text_width(&self, text: &str) -> f32 {
-        // Filled from the same layout used by the status panel.
-        self.status_measure
-            .as_ref()
-            .map_or(f32::INFINITY, |(painter, font)| {
-                painter
-                    .layout_no_wrap(text.into(), font.clone(), Color32::BLACK)
-                    .size()
-                    .x
-            })
+        String::new()
     }
     fn summary(&self) -> String {
         if self.playback.show_track {
@@ -2207,36 +2164,14 @@ impl PlotApp {
                 ui.horizontal_top(|ui| {
                     let items = self.info_items();
                     let percent_size = button_size(ui, &["% Interval", "% Epochs"]);
-                    let coordinate_size = button_size(ui, &["LLH", "ENU"]);
                     let controls = status_controls_width(ui, items.len());
-                    self.status_width = (ui.available_width() - controls).max(1.0);
-                    self.status_measure = Some((
-                        ui.painter().clone(),
-                        egui::TextStyle::Body.resolve(ui.style()),
-                    ));
-                    let (cursor_text, _) = self.cursor_status(self.hovered);
-                    // The current epoch or ground-track coordinate line decides. Keep that
-                    // decision outside the plot so the button stays reachable; otherwise
-                    // a representative epoch handles start, resize and new samples.
-                    let key = (self.status_width, self.revision);
-                    if self.hovered.is_some()
-                        || (self.controller.settings.plot == 0 && self.cursor.is_some())
-                    {
-                        let both = self.cursor_status(self.hovered).1;
-                        self.coordinate_fit = Some((key.0, key.1, both));
-                    } else if self.coordinate_fit.is_none_or(|(w, r, _)| (w, r) != key) {
-                        let representative = self.selected.or_else(|| {
-                            self.controller.samples.first().map(|s| (s.source, s.index))
-                        });
-                        let both = self.cursor_status(representative).1;
-                        self.coordinate_fit = Some((key.0, key.1, both));
-                    }
-                    let both_shown = self.coordinate_fit.is_some_and(|(_, _, both)| both);
+                    let status_width = (ui.available_width() - controls).max(1.0);
+                    let cursor_text = self.cursor_status(self.hovered);
                     ui.allocate_ui_with_layout(
-                        egui::vec2(self.status_width, 0.0),
+                        egui::vec2(status_width, 0.0),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
-                            ui.set_min_width(self.status_width);
+                            ui.set_min_width(status_width);
                             egui::ScrollArea::horizontal()
                                 .id_salt("status text")
                                 .min_scrolled_width(0.0)
@@ -2269,26 +2204,6 @@ impl PlotApp {
                             self.controller.persist();
                         }
                         ui.horizontal(|ui| {
-                            // Hidden while both fit. The fit test uses the text column only,
-                            // whose width this button column does not change.
-                            if self.controller.settings.plot != 2
-                                && !both_shown
-                                && ui
-                                    .add_sized(
-                                        coordinate_size,
-                                        egui::Button::new(if self.controller.settings.cursor_llh {
-                                            "LLH"
-                                        } else {
-                                            "ENU"
-                                        }),
-                                    )
-                                    .on_hover_text("Cursor coordinates when both do not fit")
-                                    .clicked()
-                            {
-                                self.controller.settings.cursor_llh =
-                                    !self.controller.settings.cursor_llh;
-                                self.controller.persist();
-                            }
                             let items = self.info_items();
                             if !items.is_empty()
                                 && ui
@@ -2727,6 +2642,13 @@ fn component_statistics(label: &str, values: &[f64], rms: bool) -> String {
         format!("[{label}] AVE={:.4}  STD={:.4} m", s.average, s.std)
     }
 }
+/// Absolute status coordinates always retain both representations; the text column scrolls.
+fn status_coordinates(llh: Option<String>, enu: String) -> String {
+    match llh {
+        Some(llh) => format!("{llh}  {enu}"),
+        None => enu,
+    }
+}
 fn llh_text(llh: [f64; 3], dms: bool) -> String {
     format!("{} H={:.4} m", latlon_text(llh, dms), llh[2])
 }
@@ -2756,16 +2678,12 @@ fn time_label(o: &crate::settings::Options) -> &'static str {
 }
 
 fn status_controls_width(ui: &egui::Ui, info_count: usize) -> f32 {
-    let coordinate = button_size(ui, &["LLH", "ENU"]).x;
     let info = if info_count == 0 {
         0.0
     } else {
-        button_size(ui, &[&format!("⚠ {info_count}")]).x + ui.spacing().item_spacing.x
+        button_size(ui, &[&format!("⚠ {info_count}")]).x
     };
-    button_size(ui, &["% Interval", "% Epochs"])
-        .x
-        .max(coordinate + info)
-        + ui.spacing().item_spacing.x
+    button_size(ui, &["% Interval", "% Epochs"]).x.max(info) + ui.spacing().item_spacing.x
 }
 
 fn panel_margin(ui: &egui::Ui) -> egui::Vec2 {

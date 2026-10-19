@@ -171,7 +171,7 @@ Each loaded path gets an equal-width cell that retains its slot prefix, an elisi
 From top to bottom are the menu/path row, the wrapping toolbar, the optional epoch scrollbar, the horizontally scrolling origin line and ground-track canvas, then the fixed bottom status panel.
 Toolbar order is plot type, Data 1/2/1-2, All and present qualities, Show Grid/Map, Show Track and applicable fix/animation controls, Fit Horizontal/Vertical, Center Origin and its range button.
 The toolbar alone wraps into additional rows, preserving that order; its panel reserves the measured height before the canvas is drawn.
-The status panel has dataset summaries in slot order above cursor text in a horizontally scrolling text column, with the percentage switch above LLH/ENU and information controls in a separate fixed-width column to its right.
+The status panel has dataset summaries in slot order above cursor text in a horizontally scrolling text column, with the percentage switch above the optional information control in a separate measured-width column to its right.
 Grid, statistics and attribution retain their specified style-derived insets and clipping.
 
 ### Plot Position window
@@ -185,7 +185,7 @@ Only the toolbar wraps; origin and status text scroll horizontally, and neither 
 
 This mode shares the Position layout and measured per-panel minimum, with enabled NSat, Age and AR ratio panels in that order and no origin line.
 The toolbar keeps Plot1/Plot2/Plot3, omits U/Height and Fit Vertical, and leaves Center Origin and its range control disabled as specified by RTKPLOT.
-Only the toolbar wraps; the status text scrolls horizontally, with the same fixed control column and no LLH/ENU control.
+Only the toolbar wraps; the status text scrolls horizontally, with the same measured control column.
 
 ### Plot Options
 
@@ -608,13 +608,12 @@ References prefixed `rtktrace/` use the `hal1278/rtktrace` repository at commit 
   Track picking, time-cursor dragging and animation call it (`plotmain.cpp:1480,1657,1959`); scrolling updates the plot after changing the primary index (`plotmain.cpp:1352–1365`).
   Following Data 1 time for the Data 2 mark is not a deviation.
   Cursor text describes an epoch only within six logical pixels (a little more than the default mark radius) of its plotted point (both coordinates, including time panels), across either shown dataset, and uses its actual `[1]`, `[2]` or `[1-2]` identifier.
-  Otherwise it reports coordinates under the pointer: E/N on Gnd Trk, plus the pointer's latitude and longitude about the origin for absolute non-difference data under the same LLH/ENU rule (`plotinfo.cpp:376–393`), or time and the hovered panel's value on time plots.
+  Otherwise it reports coordinates under the pointer: E/N on Gnd Trk, always accompanied by the pointer's latitude and longitude about the origin for absolute non-difference data (`plotinfo.cpp:376–393`), or time and the hovered panel's value on time plots.
   Outside the plots the cursor line is empty.
-  Absolute Gnd Trk/Position epochs show both LLH and ENU when the measured status font width permits; otherwise the LLH/ENU button chooses one (default ENU), following RTKPLOT’s cursor-text switch (`plotmain.cpp:1299–1302`); when both fit, the button is hidden.
-  A hovered epoch or a ground-track pointer coordinate line decides using the exact line that is drawn.
-  The decision is kept while the pointer leaves the plot, so the button stays reachable, and is otherwise made on the selected or first epoch after a width or sample change.
-  The fit test measures the text column, whose width the button column does not change, so the button does not flicker at the threshold.
-  An off-point coordinate line does not use a representative epoch's longer timestamp/height text for this decision.
+  Absolute Gnd Trk/Position epochs always show both LLH and ENU, and absolute ground-track pointer coordinates always show both latitude/longitude and E/N.
+  The status text column scrolls horizontally when these lines exceed its available width.
+  Omitting the LLH/ENU button is an approved deviation from RTKPLOT's cursor-text switch (`plotmain.cpp:1299–1302`, `BtnMessage2` cycling `PointType`).
+  The dataset summary line is normally longer than the cursor line, so restricting the cursor line to LLH or ENU does not shorten the status.
   Relative ENU and difference epochs show ENU because they have no absolute LLH; difference Height mode also appends the plotted `dH`.
   Cursor quality is `Q=n`, without a quality name.
 - Malformed-line counts, reader warnings (including geodetic-height and UTC/JST notes), per-slot file errors, settings errors and other diagnostics appear in Plot information.
@@ -724,10 +723,11 @@ References prefixed `rtktrace/` use the `hal1278/rtktrace` repository at commit 
   Connecting lines are silver: solid for solution 1/difference and dotted for solution 2.
   The dotted pattern is one logical point on/one off, matching the existing reference grid style (`plotdraw.cpp:430–451,719–766`, `appcmn/graph.cpp:622–623`).
   Statistics are calculated separately per displayed series.
-- GUI settings (both last files, per-file manual rates, plot, components, quality mask, percentage basis, U/Height, cursor LLH/ENU and options) live in `<settings directory>/<executable file stem>.json`, using the shared directory resolver.
+- GUI settings (both last files, per-file manual rates, plot, components, quality mask, percentage basis, U/Height and options) live in `<settings directory>/<executable file stem>.json`, using the shared directory resolver.
   Both last successfully opened files are reopened at launch.
   The optional `last_file2` field defaults to absent for older settings files.
-  Old `quality` values migrate to the equivalent visibility mask; new controls default to epochs-present percentages, U and ENU.
+  Old `quality` values migrate to the equivalent visibility mask; new controls default to epochs-present percentages and the Up component.
+  Unknown JSON fields, including the retired `cursor_llh` setting, are ignored when loading and omitted when saving.
   Invalid legacy quality values are reported.
   The migration only serves settings written before the quality buttons and can be removed later.
   Data-button state starts with Data 1 selected; reopening inputs selects each successfully loaded dataset, as a normal open does.
@@ -965,7 +965,9 @@ Minimum-size tests inspect commands produced by the initial drawing callback and
 Headless main-window callbacks receive a root UI spanning the viewport, matching native `App::ui` without the extra outer frame that kittest adds around ordinary UI callbacks.
 The harness implements `InnerSize` but does not implement native `MinInnerSize`; tests exercise the explicit growth command and assert row order, containment and usable plot frames at the resulting bound.
 Modal-only harnesses exercise smaller parents independently of the native main minimum, as can also happen when available display space is restricted.
-Status-fit tests derive their window widths from the rendered galley and actual text-column clip, at both text scales, for epoch and off-point lines.
+Cursor tests retain both LLH and ENU for absolute epochs and latitude/longitude with E/N for absolute ground-track pointers at both text scales, even when the rendered line exceeds the status-column clip.
+The narrower test window is derived from the rendered galley width so the overflow assertion does not depend on platform font metrics.
+Settings compatibility tests load both values of the retired `cursor_llh` field and verify that saving omits it.
 Modal accessibility scroll regions expose viewport bounds and content extents so containment and overlap checks distinguish visible controls from intentionally scrolled content.
 
 Conv's ignored `snapshot_` tests use `egui_kittest` 0.36.2 with only its `wgpu` feature and `image` PNG support.

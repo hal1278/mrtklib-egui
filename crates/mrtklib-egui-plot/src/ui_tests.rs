@@ -730,21 +730,6 @@ fn difference_height_cursor_reports_the_plotted_height_difference() {
 }
 
 #[test]
-fn status_coordinates_use_measured_width_and_the_llh_enu_choice() {
-    let mut h = harness(1);
-    hover_epoch(&mut h, 0);
-    h.state_mut().status_width = 10000.0;
-    let both = h.state().epoch_text();
-    assert!(both.contains("°") && both.contains("E="), "{both}");
-    h.state_mut().status_width = 1.0;
-    let enu = h.state().epoch_text();
-    assert!(enu.contains("E=") && !enu.contains("°"));
-    h.state_mut().controller.settings.cursor_llh = true;
-    let llh = h.state().epoch_text();
-    assert!(llh.contains("°") && !llh.contains("E="));
-}
-
-#[test]
 fn nsat_panels_follow_the_plot_buttons_and_height_stays_position_only() {
     let mut h = harness(2);
     assert!(h.query_by_label("Plot2").is_some());
@@ -760,118 +745,79 @@ fn track_cursor_off_the_points_shows_its_latitude_and_longitude() {
     let mut h = harness(0);
     h.state_mut().hovered = None;
     h.state_mut().cursor = Some((0, [1.0, 2.0]));
-    h.state_mut().status_width = 10000.0;
     let both = h.state().epoch_text();
     assert!(
         both.contains("°") && both.contains("E=1.0000 N=2.0000"),
         "{both}"
     );
     assert!(!both.contains("H="), "{both}");
-    h.state_mut().status_width = 1.0;
-    h.state_mut().controller.settings.cursor_llh = true;
-    let llh = h.state().epoch_text();
-    assert!(llh.contains("°") && !llh.contains("E="), "{llh}");
     h.state_mut().controller.dataset.as_mut().unwrap().relative = true;
-    assert!(!h.state().epoch_text().contains("°"));
+    let relative = h.state().epoch_text();
+    assert!(!relative.contains("°") && relative.contains("E=1.0000 N=2.0000"));
 }
 
 #[test]
-fn coordinate_button_is_hidden_when_both_llh_and_enu_fit() {
-    let mut h = harness(1);
-    hover_epoch(&mut h, 0);
-    assert!(h.state().epoch_text().contains("°") && h.state().epoch_text().contains("E="));
-    assert!(h.query_by_label("ENU").is_none());
-    h.set_size(egui::vec2(650.0, INITIAL_SIZE[1]));
-    h.run();
-    hover_epoch(&mut h, 0);
-    assert!(!h.state().epoch_text().contains("°"));
-    assert!(h.query_by_label("ENU").is_some());
-}
-
-#[test]
-fn status_fit_matches_the_rendered_cursor_line_at_each_text_scale() {
-    for scale in [1.0, 1.6] {
-        let mut c = Controller::fixture(crate::reader::synthetic());
-        c.settings.plot = 1;
-        let mut h = scaled_harness(c, scale, 1.0);
-        h.set_size(egui::vec2(2400.0, INITIAL_SIZE[1]));
-        h.run();
-        hover_epoch(&mut h, 0);
-        let both = h.state().epoch_text();
-        let galley = rendered_text_shapes(&h)
-            .into_iter()
-            .find(|shape| shape.galley.text() == both)
-            .unwrap()
-            .galley
-            .clone();
-        let drawn = galley.size().x;
-        let measured = h.state().status_text_width(&both);
-        let overhead = 2400.0 - h.state().status_width;
-        assert!((drawn - measured).abs() <= 1.0 / h.ctx.pixels_per_point());
-        for extra in [2.0, -2.0] {
-            h.set_size(egui::vec2(drawn + overhead + extra, INITIAL_SIZE[1]));
+fn absolute_cursor_keeps_llh_and_enu_when_status_text_scrolls() {
+    let rendered_widths = |h: &Harness<'_, PlotApp>| {
+        let current = h.state().epoch_text();
+        h.output()
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == current => {
+                    Some((text.galley.size().x, shape.clip_rect.width()))
+                }
+                _ => None,
+            })
+            .expect("the complete cursor line must be rendered")
+    };
+    for kind in [0, 1] {
+        for scale in [1.0, 1.6] {
+            let mut controller = Controller::fixture(crate::reader::synthetic());
+            controller.settings.plot = kind;
+            let mut h = scaled_harness(controller, scale, 1.5);
+            h.set_size(egui::vec2(2400.0, INITIAL_SIZE[1]));
             h.run();
             hover_epoch(&mut h, 0);
-            let current = h.state().epoch_text();
-            let clip = h
-                .output()
-                .shapes
-                .iter()
-                .find_map(|s| match &s.shape {
-                    egui::Shape::Text(text) if text.galley.text() == current => Some(s.clip_rect),
-                    _ => None,
-                })
-                .unwrap();
-            assert_eq!(h.query_by_label("ENU").is_none(), drawn <= clip.width());
-            assert_eq!(h.query_by_label("ENU").is_none(), extra > 0.0);
-        }
-    }
-}
-
-#[test]
-fn off_point_fit_uses_the_drawn_coordinate_line_instead_of_an_epoch_line() {
-    for scale in [1.0, 1.6] {
-        let c = Controller::fixture(crate::reader::synthetic());
-        let mut h = scaled_harness(c, scale, 1.0);
-        h.set_size(egui::vec2(2400.0, INITIAL_SIZE[1]));
-        h.run();
-        let point = h.state().geometry.unwrap().frames[0].unwrap().center();
-        h.event(egui::Event::PointerMoved(point));
-        h.run();
-        assert!(h.state().hovered.is_none());
-        let both = h.state().epoch_text();
-        assert!(both.contains('°') && both.contains("E="));
-        let drawn = rendered_text_shapes(&h)
-            .into_iter()
-            .find(|shape| shape.galley.text() == both)
-            .unwrap()
-            .galley
-            .size()
-            .x;
-        let overhead = 2400.0 - h.state().status_width;
-        for extra in [2.0, -2.0] {
-            h.set_size(egui::vec2(drawn + overhead + extra, INITIAL_SIZE[1]));
+            let full = h.state().epoch_text();
+            for field in ["°", "H=", "E=", "N=", "U=", "Q="] {
+                assert!(full.contains(field), "{field} missing from {full}");
+            }
+            let (drawn, available) = rendered_widths(&h);
+            assert!(drawn <= available);
+            // Derive a narrower viewport from its rendered text, rather than
+            // depending on the platform font's width at a hard-coded window size.
+            h.set_size(egui::vec2(drawn / 2.0, h.ctx.content_rect().height()));
             h.run();
-            let point = h.state().geometry.unwrap().frames[0].unwrap().center();
-            h.event(egui::Event::PointerMoved(point));
+            h.get_by_label("Fit Horizontal").click();
             h.run();
-            assert!(h.state().hovered.is_none());
-            let current = h.state().epoch_text();
-            let clip = h
-                .output()
-                .shapes
-                .iter()
-                .find_map(|s| match &s.shape {
-                    egui::Shape::Text(text) if text.galley.text() == current => Some(s.clip_rect),
-                    _ => None,
-                })
-                .unwrap();
-            assert_eq!(
-                h.query_by_label("ENU").is_none(),
-                drawn <= clip.width(),
-                "scale {scale}, cursor {current}, width {}",
-                clip.width()
+            hover_epoch(&mut h, 0);
+            assert!(h.state().hovered.is_some());
+            let narrow = h.state().epoch_text();
+            for field in ["°", "H=", "E=", "N=", "U=", "Q="] {
+                assert!(narrow.contains(field), "{field} missing from {narrow}");
+            }
+            let (drawn, available) = rendered_widths(&h);
+            assert!(
+                drawn > available,
+                "the full line must overflow the scrolling column"
             );
+            if kind == 0 {
+                let point = h.state().geometry.unwrap().frames[0].unwrap().center();
+                h.event(egui::Event::PointerMoved(point));
+                h.run();
+                assert!(h.state().hovered.is_none());
+                let text = h.state().epoch_text();
+                assert!(
+                    text.contains('°') && text.contains("E=") && text.contains("N="),
+                    "{text}"
+                );
+                assert!(!text.contains("H=") && !text.contains("U="));
+                let (drawn, available) = rendered_widths(&h);
+                assert!(drawn > available);
+            }
+            assert!(h.query_by_label("LLH").is_none());
+            assert!(h.query_by_label("ENU").is_none());
         }
     }
 }
@@ -1211,22 +1157,9 @@ fn off_point_track_cursor_needs_every_shown_dataset_absolute() {
     let mut h = harness_with_controller(c);
     h.state_mut().hovered = None;
     h.state_mut().cursor = Some((0, [1.0, 2.0]));
-    h.state_mut().status_width = 10000.0;
     assert!(!h.state().epoch_text().contains("°"));
     h.state_mut().controller.selection.data = [true, false];
     assert!(h.state().epoch_text().contains("°"));
-}
-
-#[test]
-fn coordinate_button_decision_is_kept_while_the_pointer_leaves_the_epoch() {
-    let mut h = harness(0);
-    h.run();
-    assert!(h.query_by_label("ENU").is_none());
-    let key = (h.state().status_width, h.state().revision);
-    h.state_mut().hovered = None;
-    h.state_mut().coordinate_fit = Some((key.0, key.1, false));
-    h.run();
-    assert!(h.query_by_label("ENU").is_some());
 }
 
 #[test]
@@ -2606,6 +2539,44 @@ fn snapshot_grid_circles_labels() {
 mod layout_contract {
     use super::*;
     include!("../../mrtklib-egui-common/src/layout_test_support.rs");
+
+    #[test]
+    fn status_column_reserves_only_its_drawn_controls() {
+        for scale in [1.0, 1.6] {
+            let mut h = scaled_harness(Controller::fixture(crate::reader::synthetic()), scale, 1.5);
+            h.state_mut().errors = (0..10).map(|i| format!("Diagnostic {i}")).collect();
+            h.run();
+            let percentage = h.get_by_label("% Epochs").rect();
+            let info = h
+                .get_by_label(&format!("⚠ {}", h.state().info_items().len()))
+                .rect();
+            let controls = percentage.union(info);
+            let summary = h.state().summary();
+            let clip = h
+                .output()
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text)
+                        if Some(text.galley.text()) == summary.lines().next() =>
+                    {
+                        Some(shape.clip_rect)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let style = h.ctx.global_style();
+            let content_right = h.ctx.content_rect().right()
+                - egui::Frame::side_top_panel(&style).total_margin().right;
+            let reserved = content_right - clip.right();
+            let expected = controls.width() + style.spacing.item_spacing.x;
+            assert!(
+                (reserved - expected).abs() <= 2.0 / h.ctx.pixels_per_point(),
+                "reserved {reserved}, drawn controls and gap {expected}"
+            );
+            assert_widget_layout(&h, h.ctx.content_rect());
+        }
+    }
 
     #[test]
     fn measured_main_minima_keep_every_plot_usable() {
