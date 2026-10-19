@@ -12,6 +12,14 @@ use mrtklib_egui_common::layout::{
 };
 
 pub(crate) const INITIAL_SIZE: [f32; 2] = [760.0, 700.0];
+const ACTIONS: [&str; 6] = [
+    "Convert",
+    "Abort",
+    "Options...",
+    "Plot...",
+    "Process...",
+    "Exit",
+];
 const INTERVALS: [&str; 12] = [
     "0", "0.05", "0.1", "0.2", "0.25", "0.5", "1", "5", "10", "15", "30", "60",
 ];
@@ -287,29 +295,31 @@ impl Conv {
         let mut ok = false;
         let mut cancel = false;
         layout::modal(ctx, egui::Id::new("signal mask")).show(ctx, |ui| {
-            let width = GROUPS
-                .iter()
-                .map(|group| {
-                    group
-                        .codes
-                        .iter()
-                        .map(|code| checkbox_width(ui, code) + ui.spacing().item_spacing.x)
-                        .sum::<f32>()
-                        + egui::Frame::group(ui.style()).total_margin().sum().x
-                })
-                .fold(0.0, f32::max);
+            let cell_width = mask_cell_width(ui);
+            let width = mask_width(ui);
             ui.set_width(width.min(layout::modal_size(ui).x));
             ui.set_max_height(layout::modal_size(ui).y);
             ui.heading("Signal Mask");
             layout::modal_body(ui, width, |ui| {
-                for (values, group) in mask.0.iter_mut().zip(&GROUPS) {
+                for group in &GROUPS {
                     ui.group(|ui| {
                         ui.label(group.name);
-                        ui.horizontal(|ui| {
-                            for (checked, code) in values.iter_mut().zip(group.codes) {
-                                ui.checkbox(checked, *code);
-                            }
-                        });
+                        for row in group.rows {
+                            ui.horizontal(|ui| {
+                                for code in *row {
+                                    let mut checked = mask.checked(group, code);
+                                    if ui
+                                        .add_sized(
+                                            egui::vec2(cell_width, row_height(ui)),
+                                            egui::Checkbox::new(&mut checked, *code),
+                                        )
+                                        .changed()
+                                    {
+                                        mask.set_checked(group, code, checked);
+                                    }
+                                }
+                            });
+                        }
                     });
                 }
                 if let Some(error) = &self.mask_error {
@@ -495,42 +505,45 @@ impl Conv {
             || self.file_dialog.is_some();
         egui::CentralPanel::default().show(ui, |ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-            let form = egui::ScrollArea::vertical()
-                .id_salt("main form")
-                .max_height((ui.available_height() - footer_height(ui)).max(row_height(ui)))
-                .show(ui, |ui| {
-                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            let form = layout::scroll_area(
+                ui,
+                egui::ScrollArea::vertical()
+                    .id_salt("main form")
+                    .min_scrolled_height(0.0)
+                    .max_height((ui.available_height() - footer_height(ui)).max(0.0)),
+                |ui| {
                     ui.add_enabled_ui(!locked, |ui| self.main_controls(ui));
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(!locked, egui::Button::new("Convert"))
-                            .clicked()
-                        {
-                            self.controller.convert();
-                        }
-                        ui.add_enabled(false, egui::Button::new("Abort"))
-                            .on_disabled_hover_text("cancel needs a progress mode in MRTKLIB");
-                        if ui
-                            .add_enabled(!locked, egui::Button::new("Options..."))
-                            .clicked()
-                        {
-                            self.options = Some(self.controller.settings.options.clone());
-                            self.options_error = None;
-                        }
-                        for label in ["Plot...", "Process..."] {
-                            ui.add_enabled(false, egui::Button::new(label))
-                                .on_disabled_hover_text("later");
-                        }
-                        if ui
-                            .add_enabled(!self.controller.closing, egui::Button::new("Exit"))
-                            .clicked()
-                        {
-                            self.controller.request_close();
-                            ctx.request_repaint();
-                        }
-                    });
-                });
+                },
+            );
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(!locked, egui::Button::new("Convert"))
+                    .clicked()
+                {
+                    self.controller.convert();
+                }
+                ui.add_enabled(false, egui::Button::new("Abort"))
+                    .on_disabled_hover_text("cancel needs a progress mode in MRTKLIB");
+                if ui
+                    .add_enabled(!locked, egui::Button::new("Options..."))
+                    .clicked()
+                {
+                    self.options = Some(self.controller.settings.options.clone());
+                    self.options_error = None;
+                }
+                for label in ["Plot...", "Process..."] {
+                    ui.add_enabled(false, egui::Button::new(label))
+                        .on_disabled_hover_text("later");
+                }
+                if ui
+                    .add_enabled(!self.controller.closing, egui::Button::new("Exit"))
+                    .clicked()
+                {
+                    self.controller.request_close();
+                    ctx.request_repaint();
+                }
+            });
             layout::minimum_window_size(
                 ui,
                 egui::vec2(minimum_width, form.content_size.y + footer_height(ui))
@@ -542,8 +555,12 @@ impl Conv {
                 .on_hover_text(&view.message);
             egui::ScrollArea::both()
                 .id_salt("stderr")
+                .min_scrolled_height(0.0)
                 .max_height(
-                    (ui.available_height() - row_height(ui) - ui.spacing().item_spacing.y * 2.0)
+                    (ui.available_height()
+                        - preview_height(ui)
+                        - separator_height(ui)
+                        - ui.spacing().item_spacing.y * 2.0)
                         .max(0.0),
                 )
                 .stick_to_bottom(true)
@@ -603,15 +620,7 @@ impl Conv {
         let directory =
             layout::row_width(ui, &[checkbox_width(ui, "Output Directory"), path, browse]);
         let output = layout::row_width(ui, &[output_label_width(ui), path, browse]);
-        let actions = [
-            "Convert",
-            "Abort",
-            "Options...",
-            "Plot...",
-            "Process...",
-            "Exit",
-        ]
-        .map(|label| button_size(ui, &[label]).x);
+        let actions = ACTIONS.map(|label| button_size(ui, &[label]).x);
         [
             times.iter().sum::<f32>() + gap,
             interval,
@@ -722,11 +731,64 @@ fn output_label_width(ui: &egui::Ui) -> f32 {
         + ui.spacing().icon_width
         + ui.spacing().icon_spacing
 }
+fn line_height(ui: &egui::Ui, text: &str, style: egui::TextStyle) -> f32 {
+    egui::WidgetText::from(text)
+        .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, style)
+        .size()
+        .y
+}
+
+fn separator_height(ui: &egui::Ui) -> f32 {
+    ui.style()
+        .separator_style(&Default::default(), Default::default())
+        .spacing
+}
+
+fn preview_height(ui: &egui::Ui) -> f32 {
+    line_height(ui, "Ag", egui::TextStyle::Monospace)
+        + ui.spacing().scroll.content_margin.sum().y
+        + ui.spacing().scroll.allocated_width()
+}
+
 fn footer_height(ui: &egui::Ui) -> f32 {
-    // Message, four log lines plus the command-preview line, and the intervening gaps.
-    ui.text_style_height(&egui::TextStyle::Body)
-        + ui.text_style_height(&egui::TextStyle::Monospace) * 5.0
-        + ui.spacing().item_spacing.y * 8.0
+    let actions = ACTIONS
+        .iter()
+        .map(|label| line_height(ui, label, egui::TextStyle::Button))
+        .fold(0.0, f32::max)
+        + ui.spacing().button_padding.y * 2.0;
+    // Fixed actions, message, four log lines and preview; three separators.
+    // Eight top-level items have seven gaps, and four log lines have three.
+    actions.max(ui.spacing().interact_size.y)
+        + line_height(ui, "Ag", egui::TextStyle::Body)
+        + line_height(ui, "Ag", egui::TextStyle::Monospace) * 4.0
+        + ui.spacing().scroll.content_margin.sum().y
+        + ui.spacing().scroll.allocated_width()
+        + preview_height(ui)
+        + separator_height(ui) * 3.0
+        + ui.spacing().item_spacing.y * (7.0 + 3.0)
+}
+
+fn mask_cell_width(ui: &egui::Ui) -> f32 {
+    GROUPS
+        .iter()
+        .flat_map(|group| group.rows)
+        .flat_map(|row| row.iter())
+        .map(|code| checkbox_width(ui, code))
+        .fold(ui.spacing().interact_size.x, f32::max)
+}
+
+fn mask_width(ui: &egui::Ui) -> f32 {
+    let cell = mask_cell_width(ui);
+    let widest = GROUPS
+        .iter()
+        .flat_map(|group| group.rows)
+        .map(|row| {
+            cell * row.len() as f32
+                + ui.spacing().item_spacing.x * row.len().saturating_sub(1) as f32
+        })
+        .fold(0.0, f32::max)
+        + egui::Frame::group(ui.style()).total_margin().sum().x;
+    options_width(ui).max(widest)
 }
 
 fn short_edit_width(ui: &egui::Ui, typical: &str, siblings: &[f32]) -> f32 {

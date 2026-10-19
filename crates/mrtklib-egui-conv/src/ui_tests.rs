@@ -169,11 +169,9 @@ fn mask_cancel_empty_rejection_and_options_cancel_keep_their_drafts_separate() {
             .mask
             .as_ref()
             .unwrap()
-            .0
-            .iter()
-            .flatten()
-            .all(|value| !value),
-        "Unset All did not clear the mask"
+            .exclude_list()
+            .unwrap_err()
+            .contains("at least one")
     );
     click(&mut h, "OK");
     assert!(h.state().mask.is_some());
@@ -190,9 +188,18 @@ fn mask_cancel_empty_rejection_and_options_cancel_keep_their_drafts_separate() {
         SignalMask::default()
     );
     click(&mut h, "Mask...");
-    h.state_mut().mask.as_mut().unwrap().0[2][16] = false;
+    h.get_by_label("8I").scroll_to_me();
+    h.run();
+    click(&mut h, "8I");
     click(&mut h, "OK");
-    assert!(!h.state().options.as_ref().unwrap().signal_mask.0[2][16]);
+    assert!(
+        !h.state()
+            .options
+            .as_ref()
+            .unwrap()
+            .signal_mask
+            .checked(&GROUPS[2], "8I")
+    );
     click(&mut h, "Cancel");
     assert_eq!(
         h.state().controller.settings.options.signal_mask,
@@ -200,10 +207,21 @@ fn mask_cancel_empty_rejection_and_options_cancel_keep_their_drafts_separate() {
     );
     click(&mut h, "Options...");
     click(&mut h, "Mask...");
-    h.state_mut().mask.as_mut().unwrap().0[0][0] = false;
+    h.state_mut()
+        .mask
+        .as_mut()
+        .unwrap()
+        .set_checked(&GROUPS[0], "1C", false);
     click(&mut h, "OK");
     click(&mut h, "OK");
-    assert!(!h.state().controller.settings.options.signal_mask.0[0][0]);
+    assert!(
+        !h.state()
+            .controller
+            .settings
+            .options
+            .signal_mask
+            .checked(&GROUPS[0], "1C")
+    );
 }
 
 #[test]
@@ -378,32 +396,120 @@ mod layout_contract {
     }
 
     #[test]
-    fn form_and_action_rows_share_a_flow_with_taller_font_metrics() {
-        let fixture = Fixture::new();
-        let mut h = fixture.scaled_harness(1.6, 1.5);
-        h.ctx.all_styles_mut(|style| {
-            style.spacing.extra_text_line_spacing = 4.0;
-        });
-        for settle in [false, true] {
-            if settle {
-                h.run();
-            } else {
-                h.step();
+    fn action_row_stays_below_the_form_viewport_and_visible_while_scrolling() {
+        use egui_kittest::kittest::By;
+        for scale in [1.0, 1.6] {
+            let fixture = Fixture::new();
+            let mut h = fixture.scaled_harness(scale, 1.5);
+            h.ctx.all_styles_mut(|style| {
+                style.spacing.extra_text_line_spacing = 4.0;
+            });
+            for settle in [false, true] {
+                if settle {
+                    h.run();
+                } else {
+                    h.step();
+                }
+                let last = h.get_by_label("SBS").rect();
+                let action = h.get_by_label("Convert").rect();
+                let viewport = h
+                    .get(By::new().role(egui::accesskit::Role::ScrollView))
+                    .rect();
+                assert!(viewport.bottom() <= action.top());
+                if settle {
+                    assert!(
+                        last.bottom() <= action.top(),
+                        "{last:?} overlaps {action:?}"
+                    );
+                }
+                // Before native growth is applied, only the form viewport is visible.
+                assert!(!last.intersect(viewport).intersects(action));
+                assert_widget_layout(&h, h.ctx.content_rect());
             }
+            // Simulate a compositor retaining a window below the published minimum.
+            let full = h.ctx.content_rect().size();
+            h.set_size(egui::vec2(full.x, full.y * 0.75));
+            h.run();
+            let body = h.get(By::new().role(egui::accesskit::Role::ScrollView));
+            let viewport = body.rect();
+            assert!(body.accesskit_node().data().scroll_y_max().unwrap() > 0.0);
+            let actions = ACTIONS.map(|label| h.get_by_label(label).rect());
+            for rect in actions {
+                assert!(viewport.bottom() <= rect.top());
+                assert!(h.ctx.content_rect().contains_rect(rect));
+            }
+            h.get_by_label("SBS").scroll_to_me();
+            h.run();
+            assert_widget_layout(&h, h.ctx.content_rect());
             let last = h.get_by_label("SBS").rect();
-            let action = h.get_by_label("Convert").rect();
             assert!(
-                last.bottom() <= action.top(),
-                "{last:?} overlaps {action:?}"
+                viewport
+                    .expand(1.0 / h.ctx.pixels_per_point())
+                    .contains_rect(last)
             );
+            for (label, rect) in ACTIONS.into_iter().zip(actions) {
+                assert_eq!(h.get_by_label(label).rect(), rect);
+            }
         }
-        h.get_by_label("Convert").scroll_to_me();
-        h.run();
-        assert!(
-            h.ctx
-                .content_rect()
-                .contains_rect(h.get_by_label("Convert").rect())
-        );
+    }
+
+    #[test]
+    fn signal_mask_matches_options_width_and_uses_aligned_frequency_rows() {
+        use egui_kittest::kittest::By;
+        for scale in [1.0, 1.6] {
+            let fixture = Fixture::new();
+            let mut h = fixture.build_harness(scale, 1.5, true);
+            h.set_size(egui::vec2(INITIAL_SIZE[0], INITIAL_SIZE[1]) * (3.0 * scale));
+            h.state_mut().options = Some(ConvertOptions::default());
+            h.run();
+            let options = modal_layout(&h, "conversion options");
+            h.state_mut().options = None;
+            h.state_mut().mask = Some(SignalMask::default());
+            h.run();
+            let mask = modal_layout(&h, "signal mask");
+            let tolerance = 2.0 / h.ctx.pixels_per_point();
+            assert!(
+                (mask.outer.width() - options.outer.width()).abs() <= tolerance,
+                "mask {:?}, Options {:?}",
+                mask.outer,
+                options.outer
+            );
+            let area =
+                h.get(By::new().predicate(|node| {
+                    node.locate().0 == egui::Id::new("signal mask").accesskit_id()
+                }));
+            let checks: Vec<_> = area
+                .query_all(By::new().role(egui::accesskit::Role::CheckBox))
+                .collect();
+            let mut index = 0;
+            let mut columns = Vec::new();
+            let mut previous_bottom = f32::NEG_INFINITY;
+            for group in &GROUPS {
+                for row in group.rows {
+                    let top = checks[index].rect().top();
+                    assert!(top > previous_bottom);
+                    for (column, code) in row.iter().enumerate() {
+                        let check = checks[index];
+                        assert_eq!(check.accesskit_node().label().as_deref(), Some(*code));
+                        let rect = check.rect();
+                        assert!((rect.top() - top).abs() <= tolerance);
+                        if column >= columns.len() {
+                            columns.push(rect.left());
+                        }
+                        assert!(
+                            (rect.left() - columns[column]).abs() <= tolerance,
+                            "{} {code}: column {column}: {} vs {}",
+                            group.name,
+                            rect.left(),
+                            columns[column]
+                        );
+                        index += 1;
+                    }
+                    previous_bottom = checks[index - 1].rect().bottom();
+                }
+            }
+            assert_eq!(index, checks.len());
+        }
     }
     #[test]
     fn options_are_content_sized_centred_and_capped_to_the_parent() {

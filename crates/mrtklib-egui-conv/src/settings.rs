@@ -256,6 +256,67 @@ mod tests {
     }
 
     #[test]
+    fn legacy_mask_files_migrate_and_lost_exclusions_reach_the_message_area() {
+        let directory = std::env::temp_dir().join(format!(
+            "conv-legacy-settings-{}",
+            mrtklib_egui_supervisor::generate_token()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("gui.json");
+        // Frozen old 108-code shape, with indices taken from that old table.
+        let mut values = [21, 13, 19, 19, 4, 24, 8].map(|count| vec![true; count]);
+        values[0][1] = false; // GL1P
+        values[2][16] = false; // EL8L (displayed as 8I now)
+        values[5][3] = false; // CL6I
+        let mut json = serde_json::json!({
+            "input":"retained.ubx", "options":{"version":"2.12", "signal_mask":values}
+        });
+        std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+        let (settings, warning) = load(&path);
+        assert_eq!(warning, None);
+        assert_eq!(settings.input, "retained.ubx");
+        assert_eq!(settings.options.version, "2.12");
+        assert_eq!(
+            settings
+                .options
+                .signal_mask
+                .exclude_list()
+                .unwrap()
+                .unwrap(),
+            "GL1P,EL8L,CL6I"
+        );
+        save(&path, &settings).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved["options"]["signal_mask"],
+            serde_json::json!({"unchecked":["CL6I","EL8L","GL1P"]})
+        );
+        assert_eq!(load(&path), (settings, None));
+        for (index, token) in [(12, "CL1A"), (13, "CL1N"), (23, "CL6A")] {
+            let mut excluded = values.clone();
+            excluded[5][index] = false;
+            json["options"]["signal_mask"] = serde_json::to_value(excluded).unwrap();
+            let bytes = serde_json::to_vec(&json).unwrap();
+            std::fs::write(&path, &bytes).unwrap();
+            let (settings, warning) = load(&path);
+            assert_eq!(settings, Settings::default());
+            let warning = warning.unwrap();
+            assert!(
+                warning.contains(token) && warning.contains("using defaults"),
+                "{warning}"
+            );
+            assert!(
+                crate::view::build(None, Some(&warning))
+                    .message
+                    .contains(token)
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn json_filename_uses_the_gui_executable_stem() {
         assert_eq!(
             settings_file(Path::new("/suite/custom-conv.exe"))
@@ -302,7 +363,10 @@ mod tests {
         };
         settings.outputs[1].edited = true;
         settings.options.receiver_options = "-A -B".into();
-        settings.options.signal_mask.0[2][16] = false;
+        settings
+            .options
+            .signal_mask
+            .set_checked(&crate::signal_mask::GROUPS[2], "8I", false);
         save(&path, &settings).unwrap();
         assert_eq!(load(&path), (settings, None));
         for bytes in [

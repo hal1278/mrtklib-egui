@@ -88,7 +88,9 @@ Combo height counts one measured interaction row and one shared gap per choice.
 The modal body budget subtracts the actual heading already drawn, one measured footer row and the two gaps between heading, body and footer.
 Validation is the last line of the scrolling body, with no reserved empty line when no error exists.
 Main-window minimum factors count text lines, visible panels, padding edges and gaps, rather than imposing pixel dimensions.
-Conv retains its form and action row plus a message line, four log lines and a command-preview line.
+Conv retains its complete form and fixed action row plus a message line, four log lines and a command-preview line.
+Its form viewport subtracts the measured action row, message, log and preview budget, three separator extents and their intervening gaps from the available height; galley measurements include extra text-line spacing and scroll-style margins.
+The factors count four log lines, three gaps between those lines, seven gaps between the eight main items, and three separators; horizontal scrollbar allocation is also reserved for the log and preview.
 Navi retains its display and actions plus three status lines.
 Plot retains three Body lines inside each active plot panel and enough width for a measured timestamp and numeric-axis label.
 For time plots, the axis budget adds a Body line for ticks, a Body line for the axis title, egui_plot's quarter-line gap between them, and two shared gaps; the 2.25 factor is this count of font heights, not a point size.
@@ -120,7 +122,10 @@ The minimum width fits the two time groups, interval/unit row, input/format row,
 The minimum height fits the non-wrapping form and actions plus the measured message, log and command-preview budget described above.
 From top to bottom the form is Start/End GPST (each checkbox above date and clock), Interval/Unit, a separator, the input caption and input/browse/Format row, Output Directory, the output caption, then OBS/NAV/GNAV/HNAV/QNAV/LNAV/CNAV/INAV/SBS rows with aligned switches and right-hand browse buttons.
 A separator and Convert, Abort, Options, Plot, Process, Exit follow in one horizontal row in that order.
-Form and actions share a vertical scrolling flow; below them are the truncated message with full hover text, a separately scrolling log, and a horizontally scrolling command preview.
+Only the form scrolls vertically; the action row stays below its viewport, outside the scroller, as in RTKCONV.
+The form height comes from the remaining parent height after reserving the measured fixed rows, separators and gaps, so taller fonts cannot put the SBS row over Convert.
+The measured native minimum still fits the entire form and the fixed row.
+Below the actions are the truncated message with full hover text, a separately scrolling log, and a horizontally scrolling command preview.
 The log keeps each supplied line and can scroll on both axes; none of these rows reflows.
 
 ### Conv Options
@@ -133,9 +138,24 @@ The heading is Options; OK then Cancel stay in the footer.
 
 ### Conv Signal Mask
 
-The centred modal measures the widest complete code row, with group-frame margins, to choose its content width.
-Its body contains GPS, GLONASS, Galileo, QZSS, SBAS, BDS and NavIC in order, each as a group heading above one non-wrapping row of codes in MRTKLIB order.
-A smaller parent reveals scrollbars without moving codes to another row or changing group heights.
+The centred modal uses the same measured content width as Options, unless its widest frequency row, including group-frame margins, needs more width.
+Its body contains GPS, GLONASS, Galileo, QZSS, SBAS, BDS and NavIC in that order.
+Within each group the codes follow RINEX 4.02 Tables 10–16, restricted to codes MRTKLIB's `obscodes` table knows; GPS `1R` and `2R` are therefore omitted, and BDS `1A`, `1N` and `6A` are absent from the RINEX table.
+A new row starts only at a carrier-frequency change, so BDS B1C/B1A, B2I/B2b and B3/B3A each share a row, while Galileo E5a, E5b and E5 occupy separate rows.
+Every row uses the same measured checkbox-column width across all groups.
+A smaller parent caps the dialog and reveals horizontal and vertical body scrollbars without moving codes to another row or changing group heights.
+The rows below use RINEX captions; `/` separates frequency rows.
+
+| System | Rows in table order |
+| --- | --- |
+| GPS | 1C 1S 1L 1X 1P 1W 1Y 1M 1N / 2C 2D 2S 2L 2X 2P 2W 2Y 2M 2N / 5I 5Q 5X |
+| GLONASS | 1C 1P / 4A 4B 4X / 2C 2P / 6A 6B 6X / 3I 3Q 3X |
+| Galileo | 1A 1B 1C 1X 1Z / 5I 5Q 5X / 7I 7Q 7X / 8I 8Q 8X / 6A 6B 6C 6X 6Z |
+| QZSS | 1C 1E 1S 1L 1X 1Z / 2S 2L 2X / 5I 5Q 5X 5D 5P 5Z / 6S 6L 6X 6E 6Z |
+| SBAS | 1C / 5I 5Q 5X |
+| BDS | 2I 2Q 2X / 1D 1P 1X 1S 1L 1Z / 5D 5P 5X / 7I 7Q 7X 7D 7P 7Z / 8D 8P 8X / 6I 6Q 6X 6D 6P 6Z |
+| NavIC | 1D 1P 1X / 5A 5B 5C 5X / 9A 9B 9C 9X |
+
 Validation follows the groups in the body; Set All, Unset All, OK and Cancel stay in that order in the footer below the Signal Mask heading.
 
 ### Conv overwrite confirmation
@@ -368,8 +388,8 @@ Events missed while disconnected cannot be recovered; to record solutions, use t
   Input uses an open-file dialog, output directory a folder dialog, and output paths a save-file dialog.
   The form stays locked while a file dialog is pending.
   No in-window chooser is retained.
-  The form and its bottom action row share one scrolling flow, with the actions after all output rows.
-  This prevents a tall font from placing action buttons over output widgets beyond a limited form viewport.
+  The bottom action row remains fixed below the form scroller, as in RTKCONV and the original main layout.
+  The scroller reserves the measured fixed rows and gaps before laying out the form, so taller fonts cannot place output widgets under the action buttons.
   The log area scrolls separately inside the window.
   Conv installs a small `log` logger that writes masked warnings and errors from rfd and conv itself to stderr (other crates, such as graphics driver probing, stay silent as before) and retains the last rfd warning/error for each dialog.
   If the dialog returns no path with a diagnostic, the message area shows `File dialog unavailable: …`; cancellation without a diagnostic stays silent.
@@ -422,16 +442,23 @@ Events missed while disconnected cannot be recovered; to record solutions, use t
   Plot and Process are disabled for a later slice.
   Output view buttons are outside this slice.
 - Signal Mask is reachable from Options.
-  Its 108 checkboxes follow RTKCONV's groups and observation-code indices, with actual strings from MRTKLIB's observation-code table, validated against the CLI `setmask`/`obs2code` parser.
-  Galileo's `8I` caption is corrected to `8L`; no other caption is changed or dropped.
+  Its 116 checkboxes use the RINEX 4.02 code set and frequency rows specified in the layout contract, restricted by MRTKLIB's observation-code table.
+  Galileo E5(a+b) I is labelled `8I` (RINEX) and sent as `EL8L` (MRTKLIB), as RTKCONV does.
+  This mapping is provisional because MRTKLIB may change its string; it lives only in `Group::token`.
   All choices remain selectable independently of systems and frequencies: MRTKLIB combines those filters with RINEX-version eligibility and available observations.
   The mask has its own draft; OK applies to the Options draft, Cancel discards it, and cancelling Options also discards an accepted mask draft.
   Set All and Unset All are separate buttons, affecting every checkbox.
 - Every mask checkbox is initially selected, including for older JSON settings without a mask field.
-  If all 108 are selected, omit `-mask`, preserving MRTKLIB's default of all signals.
-  Otherwise pass exactly one comma-separated allow-list such as `GL1C,EL8L`; `-mask` clears all systems first, so unchecked and undisplayed codes are excluded.
+  If all displayed codes are selected, omit `-nomask`, preserving MRTKLIB's default of all signals.
+  Otherwise pass exactly one comma-separated list of unchecked tokens with `-nomask`, such as `GL1C,EL8L`.
+  Unlike `-mask`, which first clears all systems, `-nomask` changes only those codes, so codes MRTKLIB can output but the dialog does not show retain their defaults.
+  Preview and execution use the same command value.
   An empty selection is refused with a message.
-  The GUI persists the selection in its JSON options; invalid checkbox counts reject the settings file rather than changing its meaning.
+  The JSON options persist `signal_mask` as an object with an `unchecked` array of backend code tokens, rather than checkbox indices; ordering changes cannot shift the user's exclusions.
+  Older seven-array masks migrate against a frozen copy of the old 108-code table, including its `8L` token.
+  Newly offered codes remain checked, and removed old codes that were checked are dropped silently.
+  An unchecked token no longer offered, or an invalid old array shape, rejects the settings file with the normal settings warning in Conv's message area and stderr, leaving the source file intact.
+  This reports an exclusion that cannot be preserved instead of silently converting it into a different selection.
 - Output rows fill the available width with browse buttons at the right.
   Option labels and edits use aligned columns and left-aligned labels.
   Every conversion combo allows enough popup height for all its choices at the initial window size.
@@ -957,7 +984,10 @@ Structural layout tests inspect accessibility widget rectangles for Conv main, O
 They check overlap and containment in the updates returned by `step()` and after `run()`, with default and 1.6× text styles and 1.0/1.5 pixels per point.
 Harness construction renders and settles before returning, and an update can include multiple drawing passes, so these accessibility checks do not establish initial-pass coverage.
 Separate callback-level assertions inspect icon glyph bounds and Navi's position label/value rectangles on every drawing pass, including the initial draw and the first pass after text-size changes.
-Conv regression tests cover long Station ID/Time Tolerance contents, non-wrapping validation messages in the scrolling body with visible OK/Cancel buttons, and the form/action row order with taller font metrics.
+Conv regression tests cover long Station ID/Time Tolerance contents, non-wrapping validation messages in the scrolling body with visible OK/Cancel buttons, and the fixed action row below the form viewport with taller font metrics.
+At default and 1.6× text, the form can scroll to SBS while all six actions remain visible and stationary outside that viewport.
+Signal Mask tests compare the full code set, order and frequency breaks with a literal RINEX table, compare its width with Options, and inspect aligned checkbox columns across every group at both text scales.
+Command and settings tests cover unchecked `-nomask` tokens, the provisional Galileo mapping, token persistence, old-index migration and reported exclusions for removed codes.
 Grid tests count visible dotted geometry under the plot's clip rectangle; dotted quads may straddle fractional frame edges, so requiring every vertex to be inside the frame would depend on font-driven geometry.
 Dialog tests check content sizing, centring and containment at both text scales, including body scrolling after the viewport is capped.
 They compare every body label/control's logical position and size before and after capping, so a scrollbar cannot hide a reflow regression.
@@ -968,7 +998,7 @@ Modal-only harnesses exercise smaller parents independently of the native main m
 Cursor tests retain both LLH and ENU for absolute epochs and latitude/longitude with E/N for absolute ground-track pointers at both text scales, even when the rendered line exceeds the status-column clip.
 The narrower test window is derived from the rendered galley width so the overflow assertion does not depend on platform font metrics.
 Settings compatibility tests load both values of the retired `cursor_llh` field and verify that saving omits it.
-Modal accessibility scroll regions expose viewport bounds and content extents so containment and overlap checks distinguish visible controls from intentionally scrolled content.
+Modal and Conv form accessibility scroll regions expose viewport bounds and content extents so containment and overlap checks distinguish visible controls from intentionally scrolled content.
 
 Conv's ignored `snapshot_` tests use `egui_kittest` 0.36.2 with only its `wgpu` feature and `image` PNG support.
 The harness calls the same drawing and logic methods as the native app, with the application's font/style setup and the actual initial 760 by 700 window size.

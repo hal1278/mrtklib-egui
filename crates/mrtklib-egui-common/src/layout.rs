@@ -101,16 +101,28 @@ fn modal_body_height(ui: &egui::Ui) -> f32 {
 /// Scroll the measured, non-reflowing body, retaining the heading and footer.
 /// Expose its viewport and scroll extent to accessibility clients as well.
 pub fn modal_body<R>(ui: &mut egui::Ui, width: f32, content: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let body = egui::ScrollArea::both()
-        .id_salt("modal body")
-        .min_scrolled_width(0.0)
-        .min_scrolled_height(0.0)
-        .max_height(modal_body_height(ui))
-        .show(ui, |ui| {
+    scroll_area(
+        ui,
+        egui::ScrollArea::both()
+            .id_salt("modal body")
+            .min_scrolled_width(0.0)
+            .min_scrolled_height(0.0)
+            .max_height(modal_body_height(ui)),
+        |ui| {
             ui.set_width(width);
-            let result = content(ui);
-            (ui.unique_id(), result)
-        });
+            content(ui)
+        },
+    )
+    .inner
+}
+
+/// Expose a scrolling body's viewport and extent to accessibility clients.
+pub fn scroll_area<R>(
+    ui: &mut egui::Ui,
+    scroll: egui::ScrollArea,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::scroll_area::ScrollAreaOutput<R> {
+    let body = scroll.show(ui, |ui| (ui.unique_id(), content(ui)));
     ui.ctx().accesskit_node_builder(body.inner.0, |node| {
         node.set_role(egui::accesskit::Role::ScrollView);
         // egui's output retains the viewport from before auto_shrink. The actual
@@ -130,7 +142,13 @@ pub fn modal_body<R>(ui: &mut egui::Ui, width: f32, content: impl FnOnce(&mut eg
         node.set_scroll_x_max(f64::from((body.content_size.x - rect.width()).max(0.0)));
         node.set_scroll_y_max(f64::from((body.content_size.y - rect.height()).max(0.0)));
     });
-    body.inner.1
+    egui::scroll_area::ScrollAreaOutput {
+        inner: body.inner.1,
+        id: body.id,
+        state: body.state,
+        content_size: body.content_size,
+        inner_rect: body.inner_rect,
+    }
 }
 
 /// Use style padding for edits as well as buttons.

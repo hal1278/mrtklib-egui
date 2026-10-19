@@ -223,18 +223,28 @@ mod tests {
     }
 
     #[test]
-    fn signal_mask_is_omitted_by_default_or_passed_once_as_one_allow_list() {
+    fn signal_mask_sends_only_unchecked_tokens_with_nomask() {
+        use crate::signal_mask::GROUPS;
         let mut s = fixture();
         assert!(values(&argv(&s), "-mask").is_empty());
+        assert!(values(&argv(&s), "-nomask").is_empty());
         s.options.signal_mask.set_all(false);
         assert!(
             build(&s, &std::env::temp_dir().join("mrtk"), None)
                 .unwrap_err()
                 .contains("at least one")
         );
-        s.options.signal_mask.0[0][0] = true;
-        s.options.signal_mask.0[2][16] = true;
-        assert_eq!(values(&argv(&s), "-mask"), ["GL1C,EL8L"]);
+        s.options.signal_mask.set_all(true);
+        s.options.signal_mask.set_checked(&GROUPS[0], "1C", false);
+        s.options.signal_mask.set_checked(&GROUPS[2], "8I", false);
+        s.options.signal_mask.set_checked(&GROUPS[6], "9X", false);
+        let args = argv(&s);
+        assert_eq!(values(&args, "-nomask"), ["GL1C,EL8L,IL9X"]);
+        assert!(values(&args, "-mask").is_empty());
+        let prepared = build(&s, &std::env::temp_dir().join("mrtk"), None).unwrap();
+        let preview = prepared.command.preview();
+        assert!(preview.contains("-nomask"));
+        assert!(preview.contains("GL1C,EL8L,IL9X"));
     }
 
     #[test]
