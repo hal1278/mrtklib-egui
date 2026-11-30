@@ -839,10 +839,46 @@ impl PlotApp {
             }
             used += width + ui.spacing().item_spacing.x;
         }
-        // Menu/path row followed by the wrapped control rows.
+        // Menu/path row followed by the wrapped control rows. A path whose filename
+        // does not fit scrolls, and its bar takes its own height below the path.
+        let path_bar = if self.path_overflows(ui, available) {
+            ui.spacing().scroll.allocated_width()
+        } else {
+            0.0
+        };
         (rows + 1) as f32 * row_height(ui)
             + rows as f32 * ui.spacing().item_spacing.y
             + panel_margin(ui).y
+            + path_bar
+    }
+    /// Whether a path cell of the menu row, laid out as in `controls`, keeps more
+    /// text than its width after eliding the directories.
+    fn path_overflows(&self, ui: &egui::Ui, available: f32) -> bool {
+        let paths: Vec<_> = (0..2)
+            .filter_map(|slot| self.controller.last_file(slot).map(|p| (slot, p)))
+            .collect();
+        if paths.is_empty() {
+            return false;
+        }
+        let gap = ui.spacing().item_spacing.x;
+        let menus = layout::row_width(
+            ui,
+            &[
+                button_size(ui, &["File"]).x,
+                button_size(ui, &["Options"]).x,
+            ],
+        );
+        let cell = ((available - menus - gap - gap * (paths.len() - 1) as f32)
+            / paths.len() as f32)
+            .max(0.0);
+        let measure = |text: &str| text_width(ui, text, egui::TextStyle::Body);
+        paths.into_iter().any(|(slot, path)| {
+            let text_width = cell - button_size(ui, &[&self.controller.rate_text(slot)]).x - gap;
+            let prefix = format!("[{}] ", slot + 1);
+            let full = mask(&path.to_string_lossy(), &[]);
+            let text = summary::elide_path(&full, text_width - measure(&prefix), measure);
+            measure(&format!("{prefix}{text}")) > text_width
+        })
     }
     fn controls(&mut self, ui: &mut egui::Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
@@ -2157,7 +2193,7 @@ impl PlotApp {
             * (ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y);
         text.max(row_height(ui) * 2.0 + ui.spacing().item_spacing.y)
             + panel_margin(ui).y
-            + ui.spacing().scroll.floating_allocated_width
+            + ui.spacing().scroll.allocated_width()
     }
     fn minimum_size(&self, ui: &egui::Ui) -> egui::Vec2 {
         let gap = ui.spacing().item_spacing;
@@ -2212,7 +2248,7 @@ impl PlotApp {
         let origin = if self.origin_text().is_some() {
             ui.text_style_height(&egui::TextStyle::Body)
                 + gap.y
-                + ui.spacing().scroll.floating_allocated_width
+                + ui.spacing().scroll.allocated_width()
         } else {
             0.0
         };

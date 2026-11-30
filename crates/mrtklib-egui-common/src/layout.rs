@@ -101,6 +101,9 @@ fn modal_body_height(ui: &egui::Ui) -> f32 {
 /// Scroll the measured, non-reflowing body, retaining the heading and footer.
 /// Expose its viewport and scroll extent to accessibility clients as well.
 pub fn modal_body<R>(ui: &mut egui::Ui, width: f32, content: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    // A vertical scroll bar takes its own width: let the dialog grow by it, up to
+    // the parent, instead of narrowing the measured body.
+    ui.set_max_width(modal_size(ui).x);
     scroll_area(
         ui,
         egui::ScrollArea::both()

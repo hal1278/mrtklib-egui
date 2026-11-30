@@ -72,6 +72,9 @@ pub fn setup(ctx: &egui::Context) {
     ctx.all_styles_mut(|s| {
         s.spacing.item_spacing = egui::vec2(4.0, 3.0);
         s.spacing.button_padding = egui::vec2(8.0, 2.0);
+        // Solid scroll bars, as in RTKLIB: always visible when content overflows, and
+        // in their own space, never over text (egui's floating bars hide until hovered).
+        s.spacing.scroll = egui::style::ScrollStyle::solid();
         s.text_styles
             .insert(TextStyle::Body, FontId::proportional(12.5));
         s.text_styles
