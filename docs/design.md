@@ -67,6 +67,8 @@ Modals use measured content sizes and are centred on the parent window.
 Their outer bounds are capped to the parent with a shared-style inset only when the content needs more space.
 Dialog bodies retain their measured row and column geometry at every parent size; controls, paths, explanatory text and validation messages do not wrap or reflow.
 The body scrolls on both axes when capped, including its validation message, while the heading and action buttons remain visible.
+Scroll bars are solid, as in RTKPLOT and RTKCONV: they are visible whenever content overflows and take their own space, never drawn over text (egui's default floating bars stay hidden until hovered and then cover the content).
+A dialog grows by a needed vertical bar's width, up to the parent, rather than narrowing its measured body; a one-line scroller reserves the horizontal bar's height where its text can overflow.
 This follows RTKPLOT and RTKCONV: reducing the parent must not rearrange their fixed dialog forms.
 The centred area is repainted until its measured content size and placement settle; while it grows, its viewport budget also respects the current distance to the parent's far edges.
 Plot's main toolbar keeps its compact reference layout at the default style and wraps controls when its measured contents need more width; Conv's command preview also wraps to its available width.
@@ -201,6 +203,7 @@ Start then Cancel stay in the footer, with Start enabled only after every listed
 
 The native minimum fits the File/Options/path/rate row, the widest individual toolbar control, the fixed status-control column and a style interaction width for status text, while leaving the measured minimum plot canvas described above.
 Each loaded path gets an equal-width cell that retains its slot prefix, an elision mark and its measured rate button; full text remains available through horizontal scrolling and hover.
+When a filename does not fit its cell, the row also reserves the horizontal scrollbar's height below the paths.
 From top to bottom are the menu/path row, the wrapping toolbar, the optional epoch scrollbar, the horizontally scrolling origin line and ground-track canvas, then the fixed bottom status panel.
 Toolbar order is plot type, Data 1/2/1-2, All and present qualities, Show Grid/Map, Show Track and applicable fix/animation controls, Fit Horizontal/Vertical, Center Origin and its range button.
 The toolbar alone wraps into additional rows, preserving that order; its panel reserves the measured height before the canvas is drawn.
