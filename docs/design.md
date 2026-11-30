@@ -65,14 +65,15 @@ Measurements are recomputed before layout on every pass, including the first fra
 Dialog margins and scrolling budgets use the parent viewport, frame margins, measured heading/footer heights and shared spacing.
 Modals use measured content sizes and are centred on the parent window.
 Their outer bounds are capped to the parent with a shared-style inset only when the content needs more space.
-Dialog bodies retain their measured row and column geometry at every parent size; controls, paths, explanatory text and validation messages do not wrap or reflow.
+Dialog bodies retain their measured row and column geometry at every parent size; controls, paths and dialog validation messages do not wrap or reflow.
+Plot's shared Map explanations wrap to the dialog's measured control-block width, with the same wrap positions at every parent size.
 The body scrolls on both axes when capped, including its validation message, while the heading and action buttons remain visible.
 Scroll bars are solid, as in RTKPLOT and RTKCONV: they are visible whenever content overflows and take their own space, never drawn over text (egui's default floating bars stay hidden until hovered and then cover the content).
 A dialog grows by a needed vertical bar's width, up to the parent, rather than narrowing its measured body; a one-line scroller reserves the horizontal bar's height where its text can overflow.
 This follows RTKPLOT and RTKCONV: reducing the parent must not rearrange their fixed dialog forms.
 The centred area is repainted until its measured content size and placement settle; while it grows, its viewport budget also respects the current distance to the parent's far edges.
 Plot's main toolbar keeps its compact reference layout at the default style and wraps controls when its measured contents need more width; Conv's command preview also wraps to its available width.
-These are the two wrapping main-window elements; other main rows and all dialog rows do not wrap, and long display text scrolls or truncates as specified in each contract below.
+These are the two wrapping main-window elements; other main rows and dialog control rows do not wrap, and long display text scrolls or truncates as specified in each contract below.
 Every application measures its native minimum inner size after fonts are set, publishes it with `ViewportCommand::MinInnerSize` on the first drawing pass, and republishes when the measurement, text styles or pixels per point change.
 An undersized viewport also receives `InnerSize` once per new minimum to grow to it, including after a text-size increase.
 Without it, the operating system would apply the new minimum only on the next manual resize, leaving controls hidden until then.
@@ -226,9 +227,21 @@ Only the toolbar wraps; the status text scrolls horizontally, with the same meas
 ### Plot Options
 
 The centred content-sized modal preserves its three measured label/field columns, shared Lat/Lon/Hgt row and full-block Map section in the order specified in the Options mapping below.
-It measures all labels, choices and numeric text before drawing, so its internal cells do not depend on the parent's width or a previous Grid pass.
-The body keeps that geometry and scrolls on both axes when capped; validation is its last non-wrapping line.
+It measures control labels, choices and numeric text before drawing; the three-column block determines the Map section and dialog content width, rather than the longest explanatory note or path.
+The Map section's attribution and credit notes, zoom range, terms links, provider caveats, cache notes and section-local errors wrap within that measured width; links remain clickable.
+The URL template, attribution input, cache directory input and read-only resolved cache path stay single-line and scroll horizontally within their own fields.
+The body retains its control geometry and text wrap positions when the parent shrinks and scrolls on both axes when capped; dialog validation is its last non-wrapping line.
 Options stays above the body, with OK then Cancel below it.
+
+### Plot first-use Map dialog
+
+The centred content-sized modal uses the same measured three-column control-block width as Plot Options for the same draft and text styles.
+Its body contains the general explanation wrapped to that width, the same Map section as Options, and any dialog validation error as its last non-wrapping line.
+Explanatory text and section-local messages wrap to the section's control width, while URL, attribution and directory fields retain single-line horizontal scrolling and links remain clickable.
+Neither the explanation nor the notes enlarge the dialog; their wrap positions and control geometry depend only on the dialog's measured controls and never reflow when the parent is capped.
+The body scrolls on both axes through the shared modal helper.
+Enable Map stays above the body, with OK then Cancel visible in the footer.
+OK validates and applies the draft; Cancel discards it and leaves Map off.
 
 ### Plot information window
 
@@ -735,6 +748,8 @@ References prefixed `rtktrace/` use the `hal1278/rtktrace` repository at commit 
   The logical content grows with font size and label/choice text rather than enforcing a pixel-width limit.
   The centred dialog caps its visible body to the parent window with style margins and scrolls that content when needed.
   Each Map input occupies the full measured width of the three-column block, with its label above it.
+  Explanatory Map text wraps to that block width, including provider and cache notes, credit rules and section-local errors, while fixed-format fields scroll horizontally within one line.
+  The first-use dialog uses that same measured block width and wrap positions independently of the parent window.
   The column assignment, row order and rough proportions follow `plotopt.dfm` (label/field Left 12/102, 193/283, 373/467); those pixel coordinates are reference information only and are never literal layout dimensions.
   Omitted options leave no placeholder rows.
   The mapping below numbers the compacted rows within each column.
@@ -758,7 +773,9 @@ References prefixed `rtktrace/` use the `hal1278/rtktrace` repository at commit 
   Time-plot axis labels and other text keep their existing fonts.
   The percentage basis remains in the status bar, so it adds no Options row.
   Animation step retains epochs-per-tick semantics and Update cycle retains the zero-disables rule, explained on hover.
-  Map Tile URL and attribution occupy full-width rows below the columns because RTKPLOT keeps tile settings in a separate Map View Options dialog (`mapviewopt.dfm:25–46,83–165`), while this GUI keeps one Options page.
+  The shared Map section follows the columns because RTKPLOT keeps tile settings in a separate Map View Options dialog (`mapviewopt.dfm:25–46,83–165`), while this GUI keeps one Options page.
+  Custom's Tile URL and attribution occupy full-width rows; preset selection, provider notes, cache controls and the notice preference are shared with the first-use popup.
+  The body scrolls within the measured viewport budget and keeps OK and Cancel outside the scrolling body.
   The existing URL validation, draft/cancel behavior and settings error handling apply to all these fields.
 - Position and ground-track statistics use all filtered samples, independently of the viewport: AVE, sample STD (n−1, zero for a singleton), and RMS about zero.
   With Height selected, the absolute ellipsoidal height has no zero reference, so its panel omits RMS (it would only repeat AVE); the difference dH keeps it.
@@ -791,15 +808,39 @@ References prefixed `rtktrace/` use the `hal1278/rtktrace` repository at commit 
   No separate map widget is used.
 - Map starts OFF and is persisted in Plot's JSON settings.
   Its toolbar toggle appears only for Gnd Trk.
-  An empty tile URL disables it with a hint to Options.
-  Otherwise it requires exactly the same absolute, non-difference selection and valid origin as the off-point latitude/longitude status text: every shown dataset must be absolute, and the selected origin must be available.
+  It requires exactly the same absolute, non-difference selection and valid origin as the off-point latitude/longitude status text: every shown dataset must be absolute, and the selected origin must be available.
   A temporarily unavailable map retains the toggle preference.
-  Options stores one Web Mercator XYZ tile URL template containing `{z}`, `{x}`, `{y}` and one attribution text.
-  Both default to empty, including when older settings omit them.
-  The user supplies a server and must follow its terms of use, including attribution.
-  The URL is shown as ordinary editable text in Options; diagnostics use the shared credential mask, and attribution appears in the lower-right graph corner while Map is enabled and available.
-- Tile zoom matches a 256-pixel tile's ground resolution at the origin latitude to the current metres per physical screen pixel, rounded to the nearest zoom and clamped to 0…18.
-  The cap avoids excessive detail and request churn at GNSS-scale zoom levels.
+  No tile network access or cache-directory I/O starts until Map is enabled; Clear cache is an explicit cache-management action.
+  An empty Custom URL disables Map with a hint to Options.
+- Map presets are GSI pale, GSI standard, GSI photo, OpenStreetMap and Custom.
+  OpenStreetMap is the default because it is worldwide and follows RTKPLOT's default (`plotmain.cpp:2754–2755`).
+  Presets put real provider URLs in the code and documentation, reversing the earlier user-supplied-URLs-only rule.
+  GSI pale uses `https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png` and GSI standard uses `https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png`, with zoom 5–18 for Japan and its surroundings.
+  GSI photo uses JPEG at `https://cyberjapandata.gsi.go.jp/xyz/seamlessphoto/{z}/{x}/{y}.jpg`, restricted to zoom 14–18.
+  GSI attribution is `出典：国土地理院`, linked to the [GSI tile list and usage information](https://maps.gsi.go.jp/development/ichiran.html).
+  Each preset has a base attribution and a table of inclusive zoom ranges with extra source credits, following the [GSI layer-specific credits](https://maps.gsi.go.jp/development/ichiran.html).
+  Pale adds the VMAP0 shoreline credit at zoom 2–8; its rule retains the provider's full range even though this GUI offers zoom 5–18.
+  Standard adds the GEBCO bathymetry, Japan Coast Guard permission and VMAP0 shoreline credits at zoom 5–8.
+  Photo always includes `GRUS画像（© Axelspace）` in its base because some tiles contain that imagery.
+  The drawn text combines the base and only the extras matching the zoom of textures actually drawn, including when the working-set limit reduces zoom.
+  All zoom-specific credit rules are also visible in the preset notes.
+  On the map, long credits wrap within the graph canvas so their full text remains readable; this does not change the non-reflowing dialog layouts.
+  OpenStreetMap uses `https://tile.openstreetmap.org/{z}/{x}/{y}.png` at zoom 0–19, with clickable `© OpenStreetMap contributors` attribution linked to its [copyright page](https://www.openstreetmap.org/copyright).
+  Its notes link to the [tile usage policy](https://operations.osmfoundation.org/policies/tiles/), explain best-effort access and possible blocking without notice, and point API-key providers to Custom.
+  Custom keeps the user's Web Mercator XYZ template containing `{z}`, `{x}`, `{y}` and attribution text, with zoom 0–18.
+  URL and attribution editors appear only for Custom, preserving their values while another preset is selected.
+  Provider attribution, zoom limits and terms notes remain visible below the preset fields.
+  Attribution is drawn in the lower-right map corner; diagnostics use the shared credential mask.
+  The question mark after the Map heading explains network access, disk storage, provider terms and visible-only fetching without bulk download.
+- The first attempt to enable Map opens a modal draft, as does every later attempt while Show this notice when turning Map on is enabled.
+  The notice explains network fetching, the resolved cache location, terms and attribution, and uses exactly the same Map section code and validation as Options.
+  OK applies the draft, records that the notice was seen and enables Map; Cancel discards the draft and leaves Map off.
+  The notice checkbox in both dialogs is one persisted option, defaulting on.
+  OpenStreetMap requires the disk cache: selecting it enables the draft cache checkbox and displays the reason below it.
+  While selected, the checkbox is disabled with the same explanation on hover; hosting dialogs' OK buttons remain unaffected.
+  Loading OpenStreetMap with disk caching disabled rejects the settings file through the existing visible-defaults/no-overwrite error path.
+  Older settings with a nonempty tile URL migrate to Custom; other older settings select OpenStreetMap.
+- Tile zoom matches a 256-pixel tile's ground resolution at the origin latitude to the current metres per physical screen pixel, rounded to the nearest zoom and clamped to the selected preset's range.
   Latitude is clamped to Web Mercator's ±85.05112878° limit.
   Each tile is drawn as a textured mesh of 4×4 quads (two triangles each).
   All 25 vertices are converted from their Mercator tile coordinates through the existing WGS84 ECEF/ENU display conversions at the origin height; texture UVs stay linear in Mercator tile pixel space.
@@ -811,21 +852,74 @@ References prefixed `rtktrace/` use the `hal1278/rtktrace` repository at commit 
   If the visible tile set exceeds 256 textures, zoom is reduced until the complete set fits the cache.
   Obsolete in-flight arrivals are discarded, and eviction preserves the current visible set, so a stationary view finishes fetching without repeatedly evicting and requesting visible tiles.
   Excessive candidate extents report a diagnostic asking the user to zoom in.
-- The tile layer uses `ureq` on at most two worker threads at once, with channels, a 10-second request timeout and a `mrtklib-egui/<version>` User-Agent.
-  Workers decode PNG through `image`, then request repaint; the UI uploads textures.
-  Only PNG support is enabled.
+- The tile layer uses `ureq` with at most two owned request workers, a 10-second request timeout and a stable `mrtklib-egui/<version>` User-Agent.
+  An independent per-provider gate admits at most three request starts per second, without bursts.
+  Only current visible tiles enter the queue, and workers check generation and visibility again after waiting at the gate.
+  Old in-flight requests remain owned and count against the concurrency cap when the map is reset.
+  Redirects are reported as HTTP errors rather than making uncounted requests beyond the gate.
+  Request counts per provider for 200, 304, 404 and errors appear in Plot information.
+  A 404 is a missing tile and creates no information-window error.
+  Workers decode PNG and JPEG through `image`, then request repaint; the UI uploads textures.
   Responses are limited to 4 MiB and decoded images to 1024×1024 and a 16 MiB allocation limit.
-  The cache is memory-only, retains up to 256 textures with least-recently-used eviction, and never writes tiles to disk.
-  Requests start only while an available map is shown.
-  Failed tile IDs are retained for the current URL and are not retried on repaint or navigation.
-  Changing the URL, Reload or Clear resets the cache and permits retry; old in-flight requests remain counted against the concurrency limit and their results are discarded.
-  HTTP client errors are mapped to credential-free messages using fixed categories, HTTP status codes or I/O error kinds; URLs, header values and arbitrary error payloads are never formatted.
-  Distinct fetch/decode errors appear once in Plot information, without one entry per tile, and remain until Clear like other diagnostics.
-  Default tests use only explicitly started localhost servers.
-- Tile HTTPS uses `rustls` with the `ring` provider and `rustls-native-certs` to load the operating system's roots; certificate verification remains enabled.
-  `ureq` defaults, bundled certificate roots, compression and extra image formats are disabled.
-  `image` was already a PNG-only test dependency and is now also a runtime dependency.
-  All new crates are permissively licensed (checked with Cargo metadata).
+  The texture cache retains up to 256 textures and preserves the visible working set during LRU eviction.
+  Failed and missing tile IDs are retained for the current configuration rather than retried on repaint or navigation.
+  Changing map configuration, Reload or Clear resets textures and permits retry subject to the independent validation history; obsolete arrivals are discarded only from the display.
+  Successful requests retain their validation history and write their cacheable body and metadata even if navigation or a reset made the tile invisible before the response arrived.
+  HTTP errors use fixed categories, status codes or I/O error kinds, never arbitrary URLs, headers or payloads.
+  Distinct errors appear once in Plot information and remain until Clear like other diagnostics.
+- The disk cache defaults on with a 500 MB total tile-and-metadata size cap.
+  Plain bodies live at `<cache directory>/<SHA-256 of the URL template>/<z>/<x>/<y>.png` or `.jpg`, with a sibling `<y>.meta` JSON sidecar.
+  Sidecars contain fetch, successful-validation and last-use times, measured response delay, response headers and a serialized `http-cache-semantics` policy using its serde support.
+  Plain files avoid a database dependency and retain expired bodies and validators for conditional requests.
+  The private HTTP policy supplies freshness decisions, conditional ETag/Last-Modified request headers and matching-body decisions and header replacement after a 304.
+  Cache-Control max-age takes precedence over Expires, and Age remains part of response age.
+  Narrow adapters address gaps in `http-cache-semantics` without replacing its policy decisions.
+  Cache-Control directive names are normalized to lower case before policy construction and 304 processing, preserving nonnumeric values in stored headers.
+  Age and numeric cache directive deltas saturate at RFC 9111 section 1.2.2's 2147483648-second overflow sentinel before reaching the library, preventing untrusted server values from overflowing its age arithmetic on the UI thread.
+  HTTP field whitespace is stripped and quoted numeric directive arguments are accepted, but signs, decimals, internal whitespace and malformed quoted numbers are invalid.
+  Every numeric value passed to the policy is canonical plain digits or absent; invalid Age is ignored, and invalid numeric directives are removed.
+  Invalid or repeated max-age, s-maxage or stale-while-revalidate adds no-cache, so invalid freshness information stays stale and cannot become reusable through the no-expiry fallback or stale-while-revalidate.
+  The dependency receives only supported Cache-Control directives, with field-list arguments omitted because it does not implement them, preventing commas within unknown quoted extensions from being parsed as numeric directives.
+  Policies loaded from older sidecars are rebuilt from normalized headers on a worker before evaluation or publication to the UI.
+  Response delay is measured from sending the request through receipt of response headers and persisted with the tile; the policy's evaluation clock advances by that exact duration, including fractions of a second, so freshness and stale-while-revalidate include transit as well as resident time.
+  After the library accepts a 304's validators and replaces existing stored headers, newly introduced end-to-end headers are added while its body-header exclusions and HTTP connection-field exclusions are preserved.
+  The rebuilt policy applies new Expires, Cache-Control and Vary fields, and the refreshed sidecar retains the old body and fetch time.
+  An absent or invalid Age on validation starts at zero, a valid newly supplied Age replaces any generated value, and the latest validation's response delay replaces the previous delay.
+  Local synthetic fallback max-age and generated Date fields are not mistaken for server directives when rebuilding a policy after a 304.
+  A configurable no-expiry heuristic supplies freshness only when neither max-age nor Expires is present, defaulting to seven days and allowing zero.
+  This matches OpenStreetMap's documented fallback duration without replacing explicit server expiry information.
+  `http-cache-semantics` does not support RFC 5861 stale-while-revalidate, so that extension is implemented around its policy: matching stale tiles are drawn during the advertised window while a visible-only revalidation runs.
+  No-cache, no-store and must-revalidate prohibit that stale reuse.
+  Request scheduling uses the server's max-age lifetime, otherwise its Expires lifetime, otherwise the no-expiry setting, independently of Age and cache-reuse prohibitions such as no-cache.
+  Every interval has a minimum of 334 ms, derived from the provider rate limit, including max-age=0.
+  A bounded history of 8192 URL-template/tile validation timestamps and intervals lives independently of textures and bodies for the running session and survives navigation, texture eviction and in-memory resets.
+  Every validation learned from an HTTP response or disk sidecar is recorded, retaining the newer time when the same tile is already known.
+  When inserting a new tile into a full history, the entry with the oldest validation time is evicted; history capacity never rejects new tile requests or creates workers repeatedly waiting for a slot.
+  The per-tile cooldown holds for the most recent 8192 retained validations, while disk bodies also retain validation times in their sidecars and repopulate history when read.
+  The independent provider rate limit, concurrency cap and visible-only rule bound load even after older history entries are evicted.
+  Tiles already in flight across a reset wait for their owned worker instead of repeatedly starting duplicate workers.
+  Successful responses just fetched are displayed in the current visible view even with no-store or no-cache; cache-reuse rules apply when returning to a tile after it leaves that view.
+  No-store bodies are discarded when their current presentation ends and are never written to the disk cache.
+  The cooldown never resets Age or makes a response fresh: when entering a view, a stored tile forbidden for reuse remains absent until validation is allowed.
+  Freshness and validation design references are [RFC 9111](https://www.rfc-editor.org/rfc/rfc9111.html) and [RFC 5861](https://www.rfc-editor.org/rfc/rfc5861.html).
+- The cache directory setting is empty by default, resolving to `<settings directory>/<executable file stem>-map-cache` using the same stem as `<stem>.json`.
+  Relative custom directories resolve against the settings directory; there is no cache-specific environment variable or alternative directory.
+  The folder picker uses the shared native-dialog worker.
+  Creating or writing the directory fails visibly in Plot information and disables disk use for that configuration; there is no silent location fallback.
+  OpenStreetMap requests stop when the required disk cache cannot be initialized or written, while GSI and Custom may continue fetching without disk caching.
+  Before an OpenStreetMap worker can request tiles, it verifies directory writability; the final request gate also checks whether another worker has disabled that cache.
+  The directory contains a short README.txt identifying mrtklib-egui-plot's disposable map cache and explaining that visible tiles are fetched again.
+  All cache reads, writes, size scans, eviction and clearing run off the UI thread.
+  Visible texture use updates disk LRU metadata in worker batches, at most once per 30 seconds.
+  Exceeding the cap removes the least recently used body/metadata pairs; Clear cache removes cache tile pairs and preserves unrelated files.
+  Clear cache removes textures and bodies but retains the running session's bounded validation history, preserving cooldowns for its recent tiles; evicted older history remains subject to the provider request caps.
+  Requests already in flight still record successful validation after Clear cache, while their bodies are not written back into the cleared cache.
+  This body-free history is held in memory, is excluded from the disk size cap, and ends when Plot exits; surviving sidecars supply validation times on the next launch.
+  Options shows the resolved path and current measured size once Map has activated the cache, with a Clear cache action for that path.
+- Tile HTTPS uses `rustls` with the `ring` provider and `rustls-native-certs` for operating-system roots; certificate verification remains enabled.
+  `ureq` defaults, bundled roots, compression and image formats other than PNG/JPEG are disabled.
+  New caching and hashing dependencies have permissive licenses, as do the JPEG decoder and its helper crate.
+  Tests use explicitly started localhost servers and never fetch provider tiles.
 - Velocity/acceleration plots, `.stat`, observation plots, waypoints, arbitrary background images, export and live streams are outside this slice.
 
 ## Mock server
@@ -1017,6 +1111,8 @@ Minimum-size tests inspect commands produced by the initial drawing callback and
 Headless main-window callbacks receive a root UI spanning the viewport, matching native `App::ui` without the extra outer frame that kittest adds around ordinary UI callbacks.
 The harness implements `InnerSize` but does not implement native `MinInnerSize`; tests exercise the explicit growth command and assert row order, containment and usable plot frames at the resulting bound.
 Modal-only harnesses exercise smaller parents independently of the native main minimum, as can also happen when available display space is restricted.
+The first-use Map dialog is checked at default and 1.6× text sizes for every preset, including centred containment, both-axis scrolling without reflow and validation after the shared Map fields.
+Both Map dialogs are checked for notes wrapping within the same measured control-block width, fixed-format fields retaining single-line horizontal scrolling, long section errors, clickable wrapped links and unchanged text geometry after the parent shrinks.
 Cursor tests retain both LLH and ENU for absolute epochs and latitude/longitude with E/N for absolute ground-track pointers at both text scales, even when the rendered line exceeds the status-column clip.
 The narrower test window is derived from the rendered galley width so the overflow assertion does not depend on platform font metrics.
 Settings compatibility tests load both values of the retired `cursor_llh` field and verify that saving omits it.

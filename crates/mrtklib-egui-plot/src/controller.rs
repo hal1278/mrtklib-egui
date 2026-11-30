@@ -107,6 +107,9 @@ impl Controller {
         controller.reload();
         controller
     }
+    pub fn cache_path(&self, options: &Options) -> Result<PathBuf, String> {
+        options.cache_path(&self.settings_path)
+    }
     pub fn dataset_at(&self, slot: usize) -> Option<&Dataset> {
         if slot == 0 {
             self.dataset.as_ref()

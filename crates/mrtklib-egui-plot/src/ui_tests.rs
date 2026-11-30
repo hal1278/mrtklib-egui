@@ -1851,6 +1851,8 @@ fn time_cursor_line_drags_from_any_panel_without_a_handle() {
 #[test]
 fn map_requires_url_absolute_data_and_valid_origin() {
     let mut h = harness(0);
+    h.state_mut().controller.settings.options.tile_preset = crate::map_presets::Preset::Custom;
+    h.run();
     assert!(h.get_by_label("Map").accesskit_node().is_disabled());
     assert!(h.state().map_disabled_reason().unwrap().contains("Options"));
     h.state_mut().controller.settings.options.tile_url = "http://localhost/{z}/{x}/{y}".into();
@@ -1875,9 +1877,66 @@ fn map_requires_url_absolute_data_and_valid_origin() {
 }
 
 #[test]
+fn preset_maps_draw_tiles_with_empty_custom_url_against_localhost() {
+    use crate::map_presets::Preset;
+    use std::sync::atomic::Ordering;
+    for preset in [Preset::OpenStreetMap, Preset::GsiPale] {
+        let server = crate::map::tests::Server::new();
+        let directory = std::env::temp_dir().join(format!(
+            "plot-preset-drawing-{}",
+            mrtklib_egui_supervisor::generate_token()
+        ));
+        let mut c = Controller::fixture(crate::reader::synthetic());
+        c.settings.options.tile_preset = preset;
+        c.settings.options.cache_directory = directory.to_string_lossy().into_owned();
+        c.settings.options.map_notice_seen = true;
+        c.settings.options.show_map_notice = false;
+        assert!(c.settings.options.tile_url.is_empty());
+        assert_eq!(c.settings.options.map_url(), preset.url());
+        let mut h = harness_with_controller(c);
+        // Override only transport; preset selection, URL gate, attribution,
+        // cache namespace and the default OSM cache requirement remain real.
+        h.state_mut().tiles.test_url = Some(server.url.clone());
+        h.get_by_label("Map").click();
+        h.run();
+        let ctx = h.ctx.clone();
+        crate::map::tests::wait(&mut h.state_mut().tiles, &ctx);
+        h.run();
+        assert!(server.requests.load(Ordering::SeqCst) > 0);
+        let zoom = h.state().tiles.drawn_zoom.expect("preset tiles were drawn");
+        assert!(
+            h.query_by_label(&preset.attribution_rule().at_zoom(zoom))
+                .is_some()
+        );
+        fn has_tile_mesh(shape: &egui::Shape) -> bool {
+            match shape {
+                egui::Shape::Mesh(mesh) => mesh.texture_id != egui::TextureId::default(),
+                egui::Shape::Vec(shapes) => shapes.iter().any(has_tile_mesh),
+                _ => false,
+            }
+        }
+        assert!(
+            h.output()
+                .shapes
+                .iter()
+                .any(|shape| has_tile_mesh(&shape.shape))
+        );
+        assert!(h.state().tiles.errors.is_empty());
+        h.get_by_label("Map").click();
+        h.run();
+        crate::map::tests::wait(&mut h.state_mut().tiles, &ctx);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[test]
 fn map_draws_attribution_only_when_enabled_and_retains_preference() {
     let server = crate::map::tests::Server::new();
     let mut c = Controller::fixture(crate::reader::synthetic());
+    c.settings.options.tile_preset = crate::map_presets::Preset::Custom;
+    c.settings.options.disk_cache = false;
+    c.settings.options.map_notice_seen = true;
+    c.settings.options.show_map_notice = false;
     c.settings.options.tile_url = server.url.clone();
     c.settings.options.tile_attribution = "Local test attribution".into();
     let mut h = harness_with_controller(c);
@@ -1906,6 +1965,10 @@ fn map_draws_attribution_only_when_enabled_and_retains_preference() {
 fn snapshot_map_localhost() {
     let server = crate::map::tests::Server::new();
     let mut c = Controller::fixture(crate::reader::synthetic());
+    c.settings.options.tile_preset = crate::map_presets::Preset::Custom;
+    c.settings.options.disk_cache = false;
+    c.settings.options.map_notice_seen = true;
+    c.settings.options.show_map_notice = false;
     c.settings.options.tile_url = server.url.clone();
     c.settings.options.tile_attribution = "Local test attribution".into();
     c.settings.map = true;
@@ -1950,6 +2013,7 @@ fn tile_url_is_visible_in_options() {
     h.get_by_label("Options...").click();
     h.run();
     let url = "http://localhost/{z}/{x}/{y}";
+    h.state_mut().options.as_mut().unwrap().tile_preset = crate::map_presets::Preset::Custom;
     h.state_mut().options.as_mut().unwrap().tile_url = url.into();
     h.run();
     assert!(rendered_text(&h).iter().any(|(_, text)| text == url));
@@ -2157,7 +2221,16 @@ fn options_layout(h: &Harness<'_, PlotApp>) -> egui::Vec2 {
         .collect();
     assert_eq!(
         controls.len(),
-        20,
+        if h.state().options.as_ref().unwrap().tile_preset == crate::map_presets::Preset::Custom {
+            28
+        } else {
+            26
+        } + usize::from(
+            h.state()
+                .controller
+                .cache_path(h.state().options.as_ref().unwrap())
+                .is_ok()
+        ),
         "all Options controls must be inside the dialog"
     );
     let mut widgets = controls.clone();
@@ -2263,8 +2336,16 @@ fn options_layout(h: &Harness<'_, PlotApp>) -> egui::Vec2 {
         .filter(|(role, _)| *role == Role::TextInput)
         .map(|(_, r)| *r)
         .collect();
-    assert_eq!(fields.len(), 2);
-    for field in &fields {
+    assert_eq!(
+        fields.len(),
+        3 + usize::from(
+            h.state()
+                .controller
+                .cache_path(h.state().options.as_ref().unwrap())
+                .is_ok()
+        )
+    );
+    for field in &fields[..2] {
         assert!((field.left() - block.left()).abs() <= tolerance);
         assert!((field.right() - block.right()).abs() <= tolerance);
     }
@@ -2333,6 +2414,8 @@ fn options_at_text_scale(scale: f32) -> Harness<'static, PlotApp> {
     h.run();
     h.get_by_label("Options...").click();
     h.run();
+    h.state_mut().options.as_mut().unwrap().tile_preset = crate::map_presets::Preset::Custom;
+    h.run();
     h
 }
 
@@ -2369,6 +2452,7 @@ fn options_uniform_cells_fit_in_opening_update() {
         // Open directly and inspect the update returned by step; drawing-pass
         // assertions are separate because egui can perform multiple passes.
         let mut draft = h.state().controller.settings.options.clone();
+        draft.tile_preset = crate::map_presets::Preset::Custom;
         draft.origin = 5;
         draft.llh = [35.123456789, 139.123456789, 1234.5678];
         h.state_mut().options = Some(draft);
@@ -2539,7 +2623,6 @@ fn snapshot_grid_circles_labels() {
 mod layout_contract {
     use super::*;
     include!("../../mrtklib-egui-common/src/layout_test_support.rs");
-
     #[test]
     fn status_column_reserves_only_its_drawn_controls() {
         for scale in [1.0, 1.6] {
@@ -2851,6 +2934,268 @@ mod layout_contract {
         }
     }
     #[test]
+    fn map_notes_wrap_at_the_same_control_width_in_both_dialogs() {
+        use crate::map_presets::Preset;
+        use egui::accesskit::Role;
+        for scale in [1.0, 1.6] {
+            for preset in Preset::ALL {
+                let mut previous_width = None::<f32>;
+                for first_use in [false, true] {
+                    let mut styled = false;
+                    let mut app =
+                        PlotApp::with_controller(Controller::fixture(crate::reader::synthetic()));
+                    let draft = Options {
+                        tile_preset: preset,
+                        tile_url: format!(
+                            "http://localhost/{{z}}/{{x}}/{{y}}?key={}",
+                            "long-value".repeat(50)
+                        ),
+                        tile_attribution:
+                            "Custom attribution with provider terms and credit information. "
+                                .repeat(30),
+                        cache_directory: std::env::temp_dir()
+                            .join("long cache directory ".repeat(60))
+                            .to_string_lossy()
+                            .into_owned(),
+                        ..Default::default()
+                    };
+                    if first_use {
+                        app.map_notice = Some(draft.clone());
+                    } else {
+                        app.options = Some(draft.clone());
+                    }
+                    app.map_section.cache_required_note = true;
+                    let name = if first_use {
+                        "map notice"
+                    } else {
+                        "plot options"
+                    };
+                    let mut h = Harness::builder()
+                        .with_pixels_per_point(1.5)
+                        .with_size(egui::vec2(INITIAL_SIZE[0], INITIAL_SIZE[1]) * (2.0 * scale))
+                        .build_ui_state(
+                            move |ui, app: &mut PlotApp| {
+                                if !styled {
+                                    mrtklib_egui_common::setup(ui.ctx());
+                                    ui.ctx().all_styles_mut(|style| {
+                                        for font in style.text_styles.values_mut() {
+                                            font.size *= scale;
+                                        }
+                                    });
+                                    styled = true;
+                                }
+                                let draft = if first_use {
+                                    app.map_notice.as_ref()
+                                } else {
+                                    app.options.as_ref()
+                                }
+                                .unwrap();
+                                let labels: Vec<_> = SIZES.iter().map(u32::to_string).collect();
+                                let choices: Vec<_> = labels.iter().map(String::as_str).collect();
+                                let width =
+                                    OptionCells::measure(ui, draft, &choices).block_width(ui);
+                                ui.ctx().data_mut(|d| {
+                                    d.insert_temp(egui::Id::new("map control width"), width)
+                                });
+                                if first_use {
+                                    app.map_notice_dialog(ui.ctx());
+                                } else {
+                                    app.options_dialog(ui.ctx());
+                                }
+                            },
+                            app,
+                        );
+                    h.run();
+                    let tolerance = 2.0 / h.ctx.pixels_per_point();
+                    let width: f32 = h
+                        .ctx
+                        .data(|d| d.get_temp(egui::Id::new("map control width")))
+                        .unwrap();
+                    let full = modal_layout(&h, name);
+                    assert_modal_contained(&h, &full);
+                    assert!(full.extent.max_elem() <= tolerance);
+                    assert!(
+                        (full.viewport.width() - width).abs() <= tolerance,
+                        "notes must not enlarge {name}"
+                    );
+                    if let Some(previous) = previous_width {
+                        assert!((width - previous).abs() <= tolerance);
+                    }
+                    previous_width = Some(width);
+                    let fields: Vec<_> = h.query_all(By::new().role(Role::TextInput)).collect();
+                    assert_eq!(fields.len(), if preset == Preset::Custom { 4 } else { 2 });
+                    let resolved = h.get_by_label("Resolved cache directory").rect();
+                    assert!((resolved.width() - width).abs() <= tolerance);
+                    assert!(
+                        h.get_by_label("Resolved cache directory")
+                            .accesskit_node()
+                            .data()
+                            .is_read_only()
+                    );
+                    if preset == Preset::Custom {
+                        for label in ["Tile URL ({z}/{x}/{y})", "Tile attribution"] {
+                            assert!(
+                                (h.get_by_label(label).rect().width() - width).abs() <= tolerance
+                            );
+                        }
+                    }
+                    let origin = full.viewport.min;
+                    let notes: Vec<_> = h
+                        .query_all(
+                            By::new()
+                                .predicate(|node| matches!(node.role(), Role::Label | Role::Link)),
+                        )
+                        .filter(|node| node.rect().top() >= h.get_by_label("Map").rect().bottom())
+                        .map(|node| {
+                            (
+                                node.accesskit_node().locate().0,
+                                node.accesskit_node()
+                                    .label()
+                                    .or_else(|| {
+                                        node.accesskit_node().data().value().map(str::to_owned)
+                                    })
+                                    .unwrap_or_default(),
+                                node.rect().translate(-origin.to_vec2()),
+                            )
+                        })
+                        .collect();
+                    for (_, text, rect) in &notes {
+                        assert!(
+                            rect.left() >= -tolerance && rect.right() <= width + tolerance,
+                            "{name} note {text:?} exceeds fields: {rect:?} / {width}"
+                        );
+                    }
+                    let mut wrapped = false;
+                    for text in rendered_text_shapes(&h) {
+                        if (text.galley.text().starts_with("Zoom ")
+                            && text.galley.text().contains(':'))
+                            || text.galley.text().starts_with("Attribution: ")
+                        {
+                            assert!(text.galley.size().x <= width + tolerance);
+                            wrapped |= text.galley.rows.len() > 1;
+                        }
+                        if first_use && text.galley.text() == crate::map_presets::MAP_NOTES {
+                            assert!(text.galley.job.wrap.max_width <= width + tolerance);
+                        }
+                        if text.galley.text() == draft.tile_url
+                            || text.galley.text() == draft.tile_attribution
+                            || text.galley.text() == draft.cache_directory
+                            || text.galley.text().starts_with("Cache: ")
+                        {
+                            assert_eq!(
+                                text.galley.rows.len(),
+                                1,
+                                "fixed-format fields stay single-line"
+                            );
+                        }
+                    }
+                    if matches!(
+                        preset,
+                        Preset::GsiPale | Preset::GsiStandard | Preset::Custom
+                    ) {
+                        assert!(wrapped, "long credits and attribution must wrap");
+                    }
+                    let links: Vec<_> = h
+                        .query_all(By::new().role(Role::Link))
+                        .map(|node| {
+                            (
+                                node.accesskit_node().locate().0,
+                                node.accesskit_node().label().unwrap(),
+                                node.rect().translate(-origin.to_vec2()),
+                            )
+                        })
+                        .collect();
+                    if preset != Preset::Custom {
+                        assert_eq!(links.len(), 2);
+                        assert!(
+                            h.get(By::new().role(Role::Link).label("Provider terms"))
+                                .rect()
+                                .width()
+                                <= width
+                        );
+                    }
+                    h.set_size(full.outer.size() * 0.75);
+                    h.run();
+                    let capped = modal_layout(&h, name);
+                    assert_modal_contained(&h, &capped);
+                    assert!(capped.extent.x > 0.0 && capped.extent.y > 0.0);
+                    assert_no_modal_reflow(&full, &capped, tolerance);
+                    let body = h
+                        .get(By::new().predicate(|node| {
+                            node.locate().0 == egui::Id::new(name).accesskit_id()
+                        }))
+                        .get(By::new().role(Role::ScrollView));
+                    let data = body.accesskit_node();
+                    let origin = body.rect().min
+                        - egui::vec2(
+                            data.data().scroll_x().unwrap_or_default() as f32,
+                            data.data().scroll_y().unwrap_or_default() as f32,
+                        );
+                    for (id, label, rect) in notes.into_iter().chain(links) {
+                        let node = h.get(By::new().predicate(|node| node.locate().0 == id));
+                        let current = node.rect().translate(-origin.to_vec2());
+                        assert!(
+                            (current.min - rect.min).abs().max_elem() <= tolerance
+                                && (current.size() - rect.size()).abs().max_elem() <= tolerance,
+                            "wrapped note reflowed after parent resize: {label}"
+                        );
+                    }
+                    assert!(h.state().tiles.status().is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn first_use_notice_keeps_its_measured_layout_when_capped() {
+        for scale in [1.0, 1.6] {
+            for preset in crate::map_presets::Preset::ALL {
+                let mut styled = false;
+                let mut app =
+                    PlotApp::with_controller(Controller::fixture(crate::reader::synthetic()));
+                app.map_notice = Some(Options {
+                    tile_preset: preset,
+                    ..Default::default()
+                });
+                app.map_section.cache_required_note = true;
+                app.options_error = Some("Invalid map settings".into());
+                let mut h = Harness::builder()
+                    .with_pixels_per_point(1.5)
+                    .with_size(egui::vec2(INITIAL_SIZE[0], INITIAL_SIZE[1]) * (2.0 * scale))
+                    .build_ui_state(
+                        move |ui, app: &mut PlotApp| {
+                            if !styled {
+                                mrtklib_egui_common::setup(ui.ctx());
+                                ui.ctx().all_styles_mut(|style| {
+                                    for font in style.text_styles.values_mut() {
+                                        font.size *= scale;
+                                    }
+                                });
+                                styled = true;
+                            }
+                            app.map_notice_dialog(ui.ctx());
+                        },
+                        app,
+                    );
+                let full = modal_layout(&h, "map notice");
+                assert_modal_contained(&h, &full);
+                assert!(full.extent.max_elem() <= 1.0 / h.ctx.pixels_per_point());
+                let notice = h
+                    .get_by_label("Show this notice when turning Map on")
+                    .rect();
+                assert!(h.get_by_label("Invalid map settings").rect().top() >= notice.bottom());
+                h.set_size(full.outer.size() * 0.75);
+                h.run();
+                let capped = modal_layout(&h, "map notice");
+                assert_modal_contained(&h, &capped);
+                assert!(capped.extent.x > 0.0 && capped.extent.y > 0.0);
+                assert_no_modal_reflow(&full, &capped, 2.0 / h.ctx.pixels_per_point());
+                assert!(h.state().tiles.status().is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn windows_remeasure_after_text_changes() {
         for dialog in [false, true] {
             let mut h = harness(1);
@@ -2983,4 +3328,83 @@ mod layout_contract {
             }
         }
     }
+}
+
+#[test]
+fn osm_enables_cache_in_map_draft_without_disabling_ok_and_cancel_reverts() {
+    let mut h = options_at_text_scale(1.0);
+    let before = h.state().controller.settings.options.clone();
+    h.state_mut().options.as_mut().unwrap().disk_cache = false;
+    h.run();
+    assert!(h.query_by_label("Tile URL ({z}/{x}/{y})").is_some());
+    select(&mut h, "Custom", "OpenStreetMap");
+    assert!(h.state().options.as_ref().unwrap().disk_cache);
+    assert!(h.get_by_label("Disk cache").accesskit_node().is_disabled());
+    assert!(!h.get_by_label("OK").accesskit_node().is_disabled());
+    assert!(
+        h.query_by_label("Disk cache was turned on because OpenStreetMap requires it.")
+            .is_some()
+    );
+    assert!(h.query_by_label("Tile URL ({z}/{x}/{y})").is_none());
+    h.get_by_label("Cancel").click();
+    h.run();
+    assert_eq!(h.state().controller.settings.options, before);
+}
+
+#[test]
+fn map_first_use_notice_shares_widgets_and_checkbox_and_cancel_keeps_map_off() {
+    let server = crate::map::tests::Server::new();
+    let mut h = harness(0);
+    h.get_by_label("Map").click();
+    h.run();
+    assert!(h.state().map_notice.is_some());
+    assert!(!h.state().controller.settings.map);
+    assert_eq!(
+        h.state().map_notice.as_ref().unwrap().tile_preset,
+        crate::map_presets::Preset::OpenStreetMap
+    );
+    assert!(h.get_by_label("Disk cache").accesskit_node().is_disabled());
+    h.get_by_label("Cancel").click();
+    h.run();
+    assert!(!h.state().controller.settings.map);
+    assert!(!h.state().controller.settings.options.map_notice_seen);
+    assert_eq!(server.requests.load(std::sync::atomic::Ordering::SeqCst), 0);
+    h.get_by_label("Map").click();
+    h.run();
+    {
+        let draft = h.state_mut().map_notice.as_mut().unwrap();
+        draft.tile_preset = crate::map_presets::Preset::Custom;
+        draft.tile_url = server.url.clone();
+        draft.disk_cache = false;
+    }
+    h.run();
+    assert!(h.query_by_label("Tile URL ({z}/{x}/{y})").is_some());
+    h.get_by_label("Show this notice when turning Map on")
+        .click();
+    h.get_by_label("OK").click();
+    h.run();
+    assert!(h.state().controller.settings.map);
+    assert!(h.state().controller.settings.options.map_notice_seen);
+    assert!(!h.state().controller.settings.options.show_map_notice);
+    h.get_by_label("Map").click();
+    h.run();
+    h.get_by_label("Map").click();
+    h.run();
+    assert!(h.state().map_notice.is_none());
+    assert!(h.state().controller.settings.map);
+    h.get_by_label("Map").click();
+    h.run();
+    let draft = h.state().controller.settings.options.clone();
+    h.state_mut().options = Some(draft);
+    h.run();
+    h.get_by_label("Show this notice when turning Map on")
+        .click();
+    h.get_by_label("OK").click();
+    h.run();
+    assert!(h.state().controller.settings.options.show_map_notice);
+    h.get_by_label("Map").click();
+    h.run();
+    assert!(h.state().map_notice.is_some());
+    let ctx = h.ctx.clone();
+    crate::map::tests::wait(&mut h.state_mut().tiles, &ctx);
 }

@@ -3,6 +3,7 @@ use crate::{
     controller::Controller,
     data::{self, Sample},
     grid, map,
+    map_options::MapSection,
     navigation::{self, Area, Bounds, DragMode, Range, Target as ViewTarget, Viewport},
     playback::{Fixes, Playback},
     settings::{GRID_FORMATS, ORIGIN_RANGES, ORIGINS, Options, PLOTS, SIZES, TEXT_SIZE_RANGE},
@@ -22,6 +23,8 @@ pub(crate) struct PlotApp {
     discard_dialog: bool,
     options: Option<Options>,
     options_error: Option<String>,
+    map_notice: Option<Options>,
+    map_section: MapSection,
     viewport: Viewport,
     geometry: Option<Geometry>,
     drag: Option<Drag>,
@@ -124,6 +127,8 @@ impl PlotApp {
             discard_dialog: false,
             options: None,
             options_error: None,
+            map_notice: None,
+            map_section: MapSection::default(),
             viewport: Viewport::default(),
             geometry: None,
             drag: None,
@@ -143,8 +148,17 @@ impl PlotApp {
     }
     fn update_logic(&mut self, ctx: &egui::Context) {
         self.remember_error();
-        self.tiles
-            .configure(&self.controller.settings.options.tile_url);
+        self.tiles.configure_options(
+            &self.controller.settings.options,
+            self.controller
+                .cache_path(&self.controller.settings.options),
+        );
+        if !self.controller.settings.map
+            || self.controller.settings.plot != 0
+            || self.map_disabled_reason().is_some()
+        {
+            self.tiles.pause();
+        }
         self.tiles.poll(ctx);
         self.controller.poll();
         if let Some((slot, dialog)) = &self.dialog {
@@ -925,6 +939,7 @@ impl PlotApp {
                 }
                 if ui.button("Options...").clicked() {
                     self.options = Some(self.controller.settings.options.clone());
+                    self.map_section = MapSection::default();
                     self.options_error = None;
                     ui.close();
                 }
@@ -1070,7 +1085,16 @@ impl PlotApp {
                     egui::Button::new("Map").selected(self.controller.settings.map),
                 );
                 if response.clicked() {
-                    self.controller.settings.map = !self.controller.settings.map;
+                    if self.controller.settings.map {
+                        self.controller.settings.map = false;
+                    } else if !self.controller.settings.options.map_notice_seen
+                        || self.controller.settings.options.show_map_notice
+                    {
+                        self.map_notice = Some(self.controller.settings.options.clone());
+                        self.map_section = MapSection::default();
+                    } else {
+                        self.controller.settings.map = true;
+                    }
                 }
                 response.on_disabled_hover_text(reason.unwrap_or_default());
             }
@@ -1227,6 +1251,7 @@ impl PlotApp {
         });
     }
     fn options_dialog(&mut self, ctx: &egui::Context) {
+        let cache_path = self.options.as_ref().map(|o| self.controller.cache_path(o));
         let Some(draft) = &mut self.options else {
             return;
         };
@@ -1246,7 +1271,7 @@ impl PlotApp {
             let mark_labels: Vec<_> = SIZES.iter().map(u32::to_string).collect();
             let mark_choices: Vec<_> = mark_labels.iter().map(String::as_str).collect();
             let cells = OptionCells::measure(ui, draft, &mark_choices);
-            let width = 3.0 * cells.row_width(ui) + ui.spacing().item_spacing.x * 2.0;
+            let width = cells.block_width(ui);
             ui.set_width(width.min(layout::modal_size(ui).x));
             ui.heading("Options");
             let error = self.options_error.as_ref().map(|e| mask(e, &[]));
@@ -1424,16 +1449,15 @@ impl PlotApp {
                     },
                 );
                 ui.separator();
-                ui.heading("Map");
-                ui.label("Tile URL ({z}/{x}/{y})");
-                ui.add(
-                    egui::TextEdit::singleline(&mut draft.tile_url).desired_width(block.width()),
-                );
-                ui.label("Tile attribution");
-                ui.add(
-                    egui::TextEdit::singleline(&mut draft.tile_attribution)
-                        .desired_width(block.width()),
-                );
+                if self.map_section.show(
+                    ui,
+                    draft,
+                    block.width(),
+                    cache_path.clone().unwrap(),
+                    self.tiles.disk_size_at(cache_path.as_ref().unwrap()),
+                ) {
+                    self.tiles.clear_disk(cache_path.clone().unwrap(), ctx);
+                }
                 if let Some(error) = &error {
                     ui.colored_label(Color32::RED, error);
                 }
@@ -1456,6 +1480,61 @@ impl PlotApp {
                     self.options_error = None;
                 }
                 Err(e) => self.options_error = Some(e),
+            }
+        }
+    }
+    fn map_notice_dialog(&mut self, ctx: &egui::Context) {
+        let cache_path = self
+            .map_notice
+            .as_ref()
+            .map(|o| self.controller.cache_path(o));
+        let Some(draft) = &mut self.map_notice else {
+            return;
+        };
+        let mut ok = false;
+        let mut cancel = false;
+        layout::modal(ctx, egui::Id::new("map notice")).show(ctx, |ui| {
+            let mark_labels: Vec<_> = SIZES.iter().map(u32::to_string).collect();
+            let mark_choices: Vec<_> = mark_labels.iter().map(String::as_str).collect();
+            let width = OptionCells::measure(ui, draft, &mark_choices).block_width(ui);
+            ui.set_width(width.min(layout::modal_size(ui).x));
+            ui.heading("Enable Map");
+            layout::modal_body(ui, width, |ui| {
+                ui.add(egui::Label::new(crate::map_presets::MAP_NOTES).wrap());
+                if self.map_section.show(
+                    ui,
+                    draft,
+                    width,
+                    cache_path.clone().unwrap(),
+                    self.tiles.disk_size_at(cache_path.as_ref().unwrap()),
+                ) {
+                    self.tiles.clear_disk(cache_path.clone().unwrap(), ctx);
+                }
+                if let Some(error) = &self.options_error {
+                    ui.colored_label(Color32::RED, mask(error, &[]));
+                }
+            });
+            ui.horizontal(|ui| {
+                ok = ui.button("OK").clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        if cancel {
+            self.map_notice = None;
+            self.map_section = MapSection::default();
+            self.options_error = None;
+        } else if ok {
+            let mut draft = self.map_notice.as_ref().unwrap().clone();
+            draft.map_notice_seen = true;
+            match self.controller.apply_options(draft) {
+                Ok(()) => {
+                    self.controller.settings.map = true;
+                    self.controller.persist();
+                    self.map_notice = None;
+                    self.map_section = MapSection::default();
+                    self.options_error = None;
+                }
+                Err(error) => self.options_error = Some(error),
             }
         }
     }
@@ -1609,6 +1688,7 @@ impl PlotApp {
     }
     fn info_items(&self) -> Vec<(bool, String)> {
         let mut items = Vec::new();
+        items.extend(self.tiles.status().into_iter().map(|s| (false, s)));
         items.extend(self.tiles.errors.iter().cloned().map(|e| (true, e)));
         for e in &self.errors {
             items.push((true, e.clone()));
@@ -1705,7 +1785,7 @@ impl PlotApp {
             });
     }
     fn map_disabled_reason(&self) -> Option<String> {
-        if self.controller.settings.options.tile_url.is_empty() {
+        if self.controller.settings.options.map_url().is_empty() {
             Some("Set a tile URL in Options to enable Map".into())
         } else {
             self.controller.absolute_origin().err()
@@ -1879,7 +1959,7 @@ impl PlotApp {
         let cursor_time = self.cursor_time();
         let fixes = self.fixes();
         let current = self.current_sample();
-        let map_origin = (kind == 0 && self.controller.settings.map && !o.tile_url.is_empty())
+        let map_origin = (kind == 0 && self.controller.settings.map && !o.map_url().is_empty())
             .then(|| self.controller.absolute_origin().ok())
             .flatten();
         let show_grid = kind != 0 || self.controller.settings.show_grid;
@@ -1996,13 +2076,21 @@ impl PlotApp {
                 })
             })
             .inner;
-        if map_origin.is_some() && !o.tile_attribution.is_empty() {
+        if map_origin.is_some() && !o.map_attribution().is_empty() {
             let rect = *response.transform.frame();
-            let attribution = mask(&o.tile_attribution, &[]);
-            let galley = ui.painter().layout_no_wrap(
+            let attribution = if o.tile_preset == crate::map_presets::Preset::Custom {
+                o.map_attribution().to_owned()
+            } else if let Some(zoom) = self.tiles.drawn_zoom {
+                o.tile_preset.attribution_rule().at_zoom(zoom)
+            } else {
+                o.map_attribution().to_owned()
+            };
+            let attribution = mask(&attribution, &[]);
+            let galley = ui.painter().layout(
                 attribution.clone(),
                 egui::TextStyle::Small.resolve(ui.style()),
                 Color32::BLACK,
+                (rect.width() - ui.spacing().item_spacing.x * 4.0).max(0.0),
             );
             let rect = egui::Rect::from_min_size(
                 rect.right_bottom() - galley.size() - ui.spacing().item_spacing * 2.0,
@@ -2013,16 +2101,15 @@ impl PlotApp {
                 .rect_filled(rect, 0.0, Color32::from_white_alpha(220));
             ui.scope(|ui| {
                 ui.set_clip_rect(*response.transform.frame());
-                ui.put(
-                    rect,
-                    egui::Label::new(
-                        egui::RichText::new(attribution)
-                            .small()
-                            .color(Color32::BLACK),
-                    )
-                    .extend()
-                    .selectable(false),
-                );
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                let text = egui::RichText::new(attribution)
+                    .small()
+                    .color(Color32::BLACK);
+                if let Some(link) = o.tile_preset.attribution_link() {
+                    ui.put(rect, egui::Hyperlink::from_label_and_url(text, link));
+                } else {
+                    ui.put(rect, egui::Label::new(text).extend().selectable(false));
+                }
             });
         }
         if response.response.hovered()
@@ -2272,6 +2359,7 @@ impl PlotApp {
         }
         self.info_window(ui);
         self.options_dialog(ui.ctx());
+        self.map_notice_dialog(ui.ctx());
     }
 }
 // rtktrace include/rtktrace/plot/batch.hpp:40–48 (Q0…Q6).
@@ -2519,6 +2607,9 @@ impl OptionCells {
 
     fn row_width(&self, ui: &egui::Ui) -> f32 {
         self.label_width + ui.spacing().item_spacing.x + self.field_width
+    }
+    fn block_width(&self, ui: &egui::Ui) -> f32 {
+        3.0 * self.row_width(ui) + ui.spacing().item_spacing.x * 2.0
     }
 
     fn label(&self, ui: &mut egui::Ui, text: &str) -> egui::Response {
