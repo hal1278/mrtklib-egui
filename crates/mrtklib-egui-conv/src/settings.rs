@@ -24,15 +24,57 @@ pub(crate) const FORMATS: [(&str, &str); 15] = [
     ("Septentrio SBF", "sbf"),
     ("RINEX", "rinex"),
 ];
+// RTKCONV convopt.dfm display order, with explicit MRTKLIB system letters.
 pub(crate) const SYSTEMS: [(&str, &str); 7] = [
     ("GPS", "G"),
     ("GLO", "R"),
     ("GAL", "E"),
     ("QZS", "J"),
-    ("SBS", "S"),
     ("BDS", "C"),
     ("NavIC", "I"),
+    ("SBS", "S"),
 ];
+// MRTKLIB mask indices and legacy JSON array positions: never display order.
+pub(crate) const MRTKLIB_SYSTEMS: [&str; 7] = ["G", "R", "E", "J", "S", "C", "I"];
+
+mod system_selection {
+    use super::MRTKLIB_SYSTEMS;
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+    use std::collections::BTreeMap;
+
+    pub fn serialize<S: Serializer>(
+        selection: &[bool; 7],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(MRTKLIB_SYSTEMS.into_iter().zip(selection))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[bool; 7], D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum StoredSelection {
+            BySystem(BTreeMap<String, bool>),
+            Legacy([bool; 7]),
+        }
+        match StoredSelection::deserialize(deserializer)? {
+            StoredSelection::Legacy(selection) => Ok(selection),
+            StoredSelection::BySystem(values) => {
+                let mut selection = [true; 7];
+                for (code, checked) in values {
+                    let index = MRTKLIB_SYSTEMS
+                        .iter()
+                        .position(|system| *system == code)
+                        .ok_or_else(|| {
+                            D::Error::custom(format!("unknown satellite system {code}"))
+                        })?;
+                    selection[index] = checked;
+                }
+                Ok(selection)
+            }
+        }
+    }
+}
+
 pub(crate) const OUTPUTS: [(&str, &str, &str); 9] = [
     ("OBS", "-o", "obs"),
     ("NAV", "-n", "nav"),
@@ -94,6 +136,7 @@ pub(crate) struct ConvertOptions {
     pub time_corr: bool,
     pub leap_sec: bool,
     pub half_cycle: bool,
+    #[serde(with = "system_selection")]
     pub systems: [bool; 7],
     pub excluded: String,
     pub receiver_options: String,
@@ -128,8 +171,16 @@ impl Default for ConvertOptions {
     }
 }
 impl ConvertOptions {
+    pub fn system_mut(&mut self, code: &str) -> &mut bool {
+        let index = MRTKLIB_SYSTEMS
+            .iter()
+            .position(|system| *system == code)
+            .expect("display systems have known MRTKLIB letters");
+        &mut self.systems[index]
+    }
+
     pub fn validate(&self) -> Result<(), String> {
-        self.signal_mask.allow_list()?;
+        self.signal_mask.exclude_list()?;
         if !VERSIONS.contains(&self.version.as_str()) || !(1..=5).contains(&self.frequencies) {
             return Err("invalid RINEX version or frequency count".into());
         }
@@ -223,7 +274,7 @@ pub(crate) fn load(path: &Path) -> (Settings, Option<String>) {
         {
             return Err("invalid RINEX version or frequency count".into());
         }
-        settings.options.signal_mask.validate_shape()?;
+        settings.options.signal_mask.validate_tokens()?;
         Ok(settings)
     });
     match result {
@@ -253,6 +304,105 @@ mod tests {
             options.signal_mask,
             crate::signal_mask::SignalMask::default()
         );
+    }
+
+    #[test]
+    fn satellite_system_files_migrate_old_positions_and_save_by_letter() {
+        let directory = std::env::temp_dir().join(format!(
+            "conv-system-settings-{}",
+            mrtklib_egui_supervisor::generate_token()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("gui.json");
+        // Historical JSON order is G R E J S C I, independently of display order.
+        for (index, code) in ["G", "R", "E", "J", "S", "C", "I"].into_iter().enumerate() {
+            let mut old = [true; 7];
+            old[index] = false;
+            let old_json = serde_json::json!({"input":"retained.ubx", "options":{"systems":old}});
+            std::fs::write(&path, serde_json::to_vec(&old_json).unwrap()).unwrap();
+            let (settings, warning) = load(&path);
+            assert_eq!(warning, None);
+            assert_eq!(settings.input, "retained.ubx");
+            save(&path, &settings).unwrap();
+            let saved: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let mut expected =
+                serde_json::json!({"G":true,"R":true,"E":true,"J":true,"C":true,"I":true,"S":true});
+            expected[code] = false.into();
+            assert_eq!(saved["options"]["systems"], expected, "old index {index}");
+            assert_eq!(load(&path), (settings, None));
+        }
+        // Field order and omitted systems do not affect the named selection.
+        let options: ConvertOptions =
+            serde_json::from_str(r#"{"systems":{"I":false,"S":true,"C":false}}"#).unwrap();
+        assert_eq!(
+            options.systems,
+            [true, true, true, true, true, false, false]
+        );
+        let default: ConvertOptions = serde_json::from_str("{}").unwrap();
+        assert_eq!(default.systems, [true; 7]);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn legacy_mask_files_migrate_and_lost_exclusions_reach_the_message_area() {
+        let directory = std::env::temp_dir().join(format!(
+            "conv-legacy-settings-{}",
+            mrtklib_egui_supervisor::generate_token()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("gui.json");
+        // Frozen old 108-code shape, with indices taken from that old table.
+        let mut values = [21, 13, 19, 19, 4, 24, 8].map(|count| vec![true; count]);
+        values[0][1] = false; // GL1P
+        values[2][16] = false; // EL8L (displayed as 8I now)
+        values[5][3] = false; // CL6I
+        let mut json = serde_json::json!({
+            "input":"retained.ubx", "options":{"version":"2.12", "signal_mask":values}
+        });
+        std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+        let (settings, warning) = load(&path);
+        assert_eq!(warning, None);
+        assert_eq!(settings.input, "retained.ubx");
+        assert_eq!(settings.options.version, "2.12");
+        assert_eq!(
+            settings
+                .options
+                .signal_mask
+                .exclude_list()
+                .unwrap()
+                .unwrap(),
+            "GL1P,EL8L,CL6I"
+        );
+        save(&path, &settings).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved["options"]["signal_mask"],
+            serde_json::json!({"unchecked":["CL6I","EL8L","GL1P"]})
+        );
+        assert_eq!(load(&path), (settings, None));
+        for (index, token) in [(12, "CL1A"), (13, "CL1N"), (23, "CL6A")] {
+            let mut excluded = values.clone();
+            excluded[5][index] = false;
+            json["options"]["signal_mask"] = serde_json::to_value(excluded).unwrap();
+            let bytes = serde_json::to_vec(&json).unwrap();
+            std::fs::write(&path, &bytes).unwrap();
+            let (settings, warning) = load(&path);
+            assert_eq!(settings, Settings::default());
+            let warning = warning.unwrap();
+            assert!(
+                warning.contains(token) && warning.contains("using defaults"),
+                "{warning}"
+            );
+            assert!(
+                crate::view::build(None, Some(&warning))
+                    .message
+                    .contains(token)
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -302,13 +452,18 @@ mod tests {
         };
         settings.outputs[1].edited = true;
         settings.options.receiver_options = "-A -B".into();
-        settings.options.signal_mask.0[2][16] = false;
+        settings
+            .options
+            .signal_mask
+            .set_checked(&crate::signal_mask::GROUPS[2], "8I", false);
         save(&path, &settings).unwrap();
         assert_eq!(load(&path), (settings, None));
         for bytes in [
             "{broken",
             r#"{"format":99}"#,
             r#"{"options":{"frequencies":0}}"#,
+            r#"{"options":{"systems":[true,false]}}"#,
+            r#"{"options":{"systems":{"X":false}}}"#,
             r#"{"options":{"signal_mask":[[],[],[],[],[],[],[]]}}"#,
         ] {
             std::fs::write(&path, bytes).unwrap();

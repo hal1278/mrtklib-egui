@@ -155,7 +155,6 @@ pub(crate) struct Settings {
     pub qualities: QualityFilter,
     pub interval_percentages: bool,
     pub height: bool,
-    pub cursor_llh: bool,
     pub map: bool,
     pub show_grid: bool,
     pub options: Options,
@@ -171,7 +170,6 @@ impl Default for Settings {
             qualities: QualityFilter::default(),
             interval_percentages: false,
             height: false,
-            cursor_llh: false,
             map: false,
             show_grid: true,
             options: Options::default(),
@@ -235,6 +233,34 @@ pub(crate) fn save(path: &Path, settings: &Settings) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retired_cursor_llh_field_is_ignored_when_loading_and_omitted_when_saving() {
+        let dir = std::env::temp_dir().join(format!(
+            "plot-retired-setting-{}",
+            mrtklib_egui_supervisor::generate_token()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("plot.json");
+        let expected = Settings {
+            plot: 1,
+            height: true,
+            ..Default::default()
+        };
+        for old_choice in [false, true] {
+            let mut legacy = serde_json::to_value(&expected).unwrap();
+            legacy["cursor_llh"] = old_choice.into();
+            std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+            let loaded = load(&path).unwrap();
+            assert_eq!(loaded, expected);
+            save(&path, &loaded).unwrap();
+            let saved: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert!(saved.get("cursor_llh").is_none());
+            assert_eq!(load(&path).unwrap(), expected);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn quality_mask_is_indexed_independent_and_all_includes_unknowns() {
         let mut q = QualityFilter::default();

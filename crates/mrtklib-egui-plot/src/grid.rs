@@ -117,10 +117,15 @@ impl Grid {
         label_size: f32,
     ) {
         let rect = *transform.frame();
-        let stroke = egui::Stroke::new(1.0, self.color());
+        let stroke = egui::Stroke::new(
+            ui.visuals().widgets.noninteractive.fg_stroke.width,
+            self.color(),
+        );
+        let gap = ui.spacing().item_spacing;
         // DrawTrk's centre + is independent of ShowGLabel, including OFF.
         let center = rect.center();
-        for delta in [egui::vec2(10.0, 0.0), egui::vec2(0.0, 10.0)] {
+        let arm = ui.spacing().interact_size.y / 2.0 + stroke.width;
+        for delta in [egui::vec2(arm, 0.0), egui::vec2(0.0, arm)] {
             shapes.push(Shape::line_segment(
                 [center - delta, center + delta],
                 stroke,
@@ -166,7 +171,7 @@ impl Grid {
                 stroke,
             ));
         }
-        shapes.push(Shape::circle_filled(origin, 3.0, self.color()));
+        shapes.push(Shape::circle_filled(origin, gap.y, self.color()));
         if format == 2 || format == 4 {
             for axis in 0..2 {
                 let step = if steps[axis] / scales[axis] < 50.0 {
@@ -188,20 +193,23 @@ impl Grid {
                     let (pos, angle) = if axis == 0 {
                         let x = transform.position_from_point_x(value) - size.x / 2.0;
                         let y = if format == 2 {
-                            rect.bottom() - size.y - 1.0
+                            rect.bottom() - size.y - stroke.width
                         } else {
-                            origin.y + 2.0
+                            origin.y + gap.x / 2.0
                         };
                         (egui::pos2(x, y), 0.0)
                     } else {
                         let y = transform.position_from_point_y(value);
                         if format == 2 {
                             (
-                                egui::pos2(rect.left() + 2.0, y + size.x / 2.0),
+                                egui::pos2(rect.left() + gap.x / 2.0, y + size.x / 2.0),
                                 -std::f32::consts::FRAC_PI_2,
                             )
                         } else {
-                            (egui::pos2(origin.x + 5.0, y - size.y / 2.0), 0.0)
+                            (
+                                egui::pos2(origin.x + gap.x + stroke.width, y - size.y / 2.0),
+                                0.0,
+                            )
                         }
                     };
                     shapes.push(Shape::Text(
@@ -401,7 +409,7 @@ mod tests {
                             .iter()
                             .filter(|s| {
                                 matches!(s, Shape::LineSegment { points: [a, b], .. }
-                                if (*a - *b).length() == 20.0)
+                                if ((*a - *b).length() - (ui.spacing().interact_size.y + 2.0 * ui.visuals().widgets.noninteractive.fg_stroke.width)).abs() < 0.01)
                             })
                             .count();
                         assert_eq!(crosses, 2);
@@ -440,8 +448,8 @@ mod tests {
                             let origin_y = transform.position_from_point_y(0.0);
                             let origin_x = transform.position_from_point_x(0.0);
                             assert!(labels.iter().all(|t| {
-                                (t.pos.y - origin_y - 2.0).abs() < 0.01
-                                    || (t.pos.x - origin_x - 5.0).abs() < 0.01
+                                (t.pos.y - origin_y - ui.spacing().item_spacing.x / 2.0).abs() < 0.01
+                                    || (t.pos.x - origin_x - ui.spacing().item_spacing.x - ui.visuals().widgets.noninteractive.fg_stroke.width).abs() < 0.01
                             }));
                         }
                         if format == 0 {

@@ -14,3 +14,4 @@ mrtklib-egui-supervisor = { path = "../mrtklib-egui-supervisor" }
 
 [dev-dependencies]
 mrtklib-egui-mock.workspace = true
+egui_kittest = { version = "=0.36.2", default-features = false }

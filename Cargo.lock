@@ -2105,6 +2105,7 @@ name = "mrtklib-egui-navi"
 version = "0.0.0"
 dependencies = [
  "eframe",
+ "egui_kittest",
  "mrtklib-egui-common",
  "mrtklib-egui-mock",
  "mrtklib-egui-plotkit",
@@ -2139,6 +2140,7 @@ name = "mrtklib-egui-post"
 version = "0.0.0"
 dependencies = [
  "eframe",
+ "egui_kittest",
  "mrtklib-egui-common",
 ]
 
