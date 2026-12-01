@@ -250,7 +250,7 @@ fn parse(reader: impl BufRead) -> Result<Dataset, String> {
     parse_with_time_layout(reader, None)
 }
 fn parse_with_time_layout(
-    reader: impl BufRead,
+    mut reader: impl BufRead,
     mut calendar: Option<bool>,
 ) -> Result<Dataset, String> {
     let mut layout = None;
@@ -265,9 +265,37 @@ fn parse_with_time_layout(
         warnings: vec![],
     };
     let mut before_heading = 0;
-    for line in reader.lines() {
-        let line = line.map_err(|e| format!("cannot read solution text: {e}"))?;
-        let line = line.trim();
+    let mut leading_utf8_err: Option<String> = None;
+    // Until a text heading is found, $GP/$GN lines are kept in order; a file without a
+    // heading that has a valid GGA/RMC/ZDA sentence is read as NMEA at the end.
+    let mut nmea_lines = Vec::new();
+    let mut saw_nmea = false;
+    let mut raw_line = Vec::new();
+    loop {
+        raw_line.clear();
+        let n = reader
+            .read_until(b'\n', &mut raw_line)
+            .map_err(|e| format!("cannot read solution text: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        let trimmed_bytes = crate::nmea::trim_ascii(&raw_line);
+        if trimmed_bytes.is_empty() {
+            continue;
+        }
+        if layout.is_none() && crate::nmea::is_gp_or_gn(trimmed_bytes) {
+            nmea_lines.extend_from_slice(&raw_line);
+            saw_nmea |= crate::nmea::is_valid_supported_sentence(trimmed_bytes);
+        }
+        let Ok(text) = std::str::from_utf8(&raw_line) else {
+            if layout.is_none() {
+                leading_utf8_err
+                    .get_or_insert_with(|| "cannot read solution text: invalid UTF-8".into());
+                continue;
+            }
+            return Err("cannot read solution text: invalid UTF-8".into());
+        };
+        let line = text.trim();
         if line.is_empty() {
             continue;
         }
@@ -301,6 +329,7 @@ fn parse_with_time_layout(
                 }
                 dataset.time_system = "GPST".into();
                 layout = Some(detected);
+                nmea_lines = Vec::new();
             }
             continue;
         }
@@ -326,7 +355,15 @@ fn parse_with_time_layout(
             None => dataset.malformed += 1,
         }
     }
-    let layout=layout.ok_or("No recognised MRTKLIB solution heading; only LLH, XYZ and ENU text with whitespace separators are supported")?;
+    if layout.is_none() && saw_nmea {
+        return crate::nmea::parse_bytes(nmea_lines.as_slice());
+    }
+    if let Some(err) = leading_utf8_err {
+        return Err(err);
+    }
+    let layout = layout.ok_or(
+        "No recognised MRTKLIB solution heading or NMEA sentences; only LLH, XYZ and ENU text with whitespace separators or NMEA GGA/RMC/ZDA are supported",
+    )?;
     dataset.malformed += before_heading;
     if let Some(reference) = reference {
         let fields: Vec<_> = reference.split_whitespace().collect();
@@ -530,6 +567,7 @@ mod tests {
         assert_eq!(d.malformed, 5);
         for text in [
             good.to_owned(),
+            "$GPGSV,1,1,00*79\n".to_owned(),
             format!("% GPST {}\n{good}", LLH.replace(' ', ",")),
             format!("% GPST {LLH}\n{good}").replace("GPST ", "GPST,"),
         ] {
@@ -543,6 +581,84 @@ mod tests {
                 .len(),
             1
         );
+        // Unicode whitespace before heading is preserved for text solutions.
+        let nbsp = format!("\u{00A0}% GPST {LLH}\n{good}\n");
+        assert_eq!(
+            parse_with_time_layout(nbsp.as_bytes(), Some(true))
+                .unwrap()
+                .points
+                .len(),
+            1
+        );
+        // Stray corrupt $GPGGA line before a valid text heading does not hijack text mode.
+        let stray = format!("$GPGGA,corrupt\n% GPST {LLH}\n{good}\n");
+        let d = parse_with_time_layout(stray.as_bytes(), Some(true)).unwrap();
+        assert_eq!(d.points.len(), 1);
+        assert_eq!(d.malformed, 1);
+        // Damaged $GP line before first supported NMEA sentence counts as malformed.
+        let nmea_line = |body: &str| {
+            let sum = body.bytes().fold(0u8, |acc, b| acc ^ b);
+            format!("${body}*{sum:02X}\n")
+        };
+        let mut nmea_with_leading_bad = Vec::new();
+        nmea_with_leading_bad.extend_from_slice(b"$GLGSV,\xFF*00\n");
+        nmea_with_leading_bad.extend_from_slice(b"$GP\xFF\n");
+        nmea_with_leading_bad.extend_from_slice(nmea_line("GPZDA,120000,29,08,2026,,").as_bytes());
+        nmea_with_leading_bad.extend_from_slice(
+            nmea_line("GPGGA,120000,3400.000,N,13900.000,E,4,12,0.8,10,M,30,M,1.5,19").as_bytes(),
+        );
+        let d = parse(nmea_with_leading_bad.as_slice()).unwrap();
+        assert_eq!(d.points.len(), 1);
+        assert_eq!(d.malformed, 1);
+    }
+    #[test]
+    fn only_a_gga_fix_commits_a_headingless_file_to_nmea() {
+        let nmea_line = |body: &str| {
+            let sum = body.bytes().fold(0u8, |acc, b| acc ^ b);
+            format!("${body}*{sum:02X}\n")
+        };
+        let zda = nmea_line("GPZDA,120000,29,08,2026,,");
+        let rmc = nmea_line("GPRMC,120000,A,,,,,,,290826,,");
+        let gga = nmea_line("GPGGA,120000,3400.000,N,13900.000,E,4,12,0.8,10,M,30,M,1.5,19");
+        let good = "2024/08/22 11:00:00.000 35 139 40 1 15 .1 .2 .3 0 0 0 1 3";
+
+        // Stray RMC/ZDA before a text heading: malformed in the text solution.
+        let text = format!("{zda}{rmc}% GPST {LLH}\n{good}\n");
+        let d = parse_with_time_layout(text.as_bytes(), Some(true)).unwrap();
+        assert_eq!(d.points.len(), 1);
+        assert_eq!(d.malformed, 2);
+
+        // Leading dates are handed to the NMEA reader with the first GGA, in order.
+        let text = format!("{zda}{gga}");
+        let d = parse(text.as_bytes()).unwrap();
+        assert_eq!(d.points.len(), 1);
+        let days = crate::time::date_days(2026, 8, 29).unwrap();
+        let utc_ns = (i128::from(days) * 86_400 + 12 * 3600) * 1_000_000_000;
+        assert_eq!(d.points[0].time_ns, utc_ns + 18 * 1_000_000_000);
+        assert!(!d.warnings.iter().any(|w| w.contains("inferred")));
+
+        // Dates without any GGA fix report an NMEA file without fixes.
+        let err = parse(format!("{zda}{rmc}").as_bytes()).unwrap_err();
+        assert!(err.contains("No usable NMEA GGA fixes"), "{err}");
+    }
+    #[test]
+    fn no_fix_only_nmea_reports_missing_fixes() {
+        let nmea_line = |body: &str| {
+            let sum = body.bytes().fold(0u8, |acc, b| acc ^ b);
+            format!("${body}*{sum:02X}\n")
+        };
+        let no_fix = format!(
+            "{}{}",
+            nmea_line("GNGGA,,,,,,,,,,,,,,"),
+            nmea_line("GNRMC,,,,,,,,,,,,,")
+        );
+        let err = parse(no_fix.as_bytes()).unwrap_err();
+        assert!(err.contains("No usable NMEA GGA fixes"), "{err}");
+        // A later text heading still selects the text solution.
+        let good = "2024/08/22 11:00:00.000 35 139 40 1 15 .1 .2 .3 0 0 0 1 3";
+        let text = format!("{no_fix}% GPST {LLH}\n{good}\n");
+        let d = parse_with_time_layout(text.as_bytes(), Some(true)).unwrap();
+        assert_eq!(d.points.len(), 1);
     }
     #[test]
     fn reference_and_velocity_suffix() {

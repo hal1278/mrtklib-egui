@@ -45,6 +45,19 @@ fn days_before_year(year: i32) -> i64 {
 fn epoch_days() -> i64 {
     days_before_year(1980) + 5
 }
+pub(crate) fn date_days(year: i32, month: u32, day: u32) -> Option<i64> {
+    if !(1..=9999).contains(&year) || day == 0 || day > days_in_month(year, month) {
+        return None;
+    }
+    Some(
+        days_before_year(year)
+            + (1..month)
+                .map(|m| i64::from(days_in_month(year, m)))
+                .sum::<i64>()
+            + i64::from(day - 1)
+            - epoch_days(),
+    )
+}
 pub(crate) fn calendar(date: &str, clock: &str) -> Option<f64> {
     let d: Vec<_> = date.split('/').collect();
     let t: Vec<_> = clock.split(':').collect();
@@ -57,22 +70,10 @@ pub(crate) fn calendar(date: &str, clock: &str) -> Option<f64> {
     let hour: u32 = t[0].parse().ok()?;
     let minute: u32 = t[1].parse().ok()?;
     let second: f64 = t[2].parse().ok()?;
-    if !(1..=9999).contains(&year)
-        || day == 0
-        || day > days_in_month(year, month)
-        || hour > 23
-        || minute > 59
-        || !second.is_finite()
-        || !(0.0..60.0).contains(&second)
-    {
+    let days = date_days(year, month, day)?;
+    if hour > 23 || minute > 59 || !second.is_finite() || !(0.0..60.0).contains(&second) {
         return None;
     }
-    let days = days_before_year(year)
-        + (1..month)
-            .map(|m| i64::from(days_in_month(year, m)))
-            .sum::<i64>()
-        + i64::from(day - 1)
-        - epoch_days();
     Some(days as f64 * 86400.0 + f64::from(hour * 3600 + minute * 60) + second)
 }
 pub(crate) fn format(seconds: f64, week: bool, date: bool) -> String {
