@@ -6,6 +6,7 @@ mod map;
 mod map_options;
 mod map_presets;
 mod navigation;
+mod nmea;
 mod playback;
 mod reader;
 mod settings;

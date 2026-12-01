@@ -532,12 +532,19 @@ References prefixed `rtktrace/` use the `hal1278/rtktrace` repository at commit 
   Clear retains ownership of an unfinished reader and discards its result, so repeated Open/Clear cannot accumulate readers.
   It also discards a pending dialog selection.
   Failed reads retain that dataset and report its error; other successful reads in the batch still apply.
-- Supported coordinates are LLH in decimal degrees or DMS, ECEF XYZ, and relative ENU baseline, with calendar or week/TOW timestamps, LF or CRLF, and whitespace separators.
+- Supported MRTKLIB solution coordinates are LLH in decimal degrees or DMS, ECEF XYZ, and relative ENU baseline, with calendar or week/TOW timestamps, LF or CRLF, and whitespace separators.
   A recognised column heading is mandatory.
   Its coordinate labels, complete field order, optional velocity suffix and time-system label are validated.
   Covariance and velocity fields are checked as finite numbers, even though this slice does not draw them.
-  Other separators and NMEA are refused.
+  Other separators are refused.
   Every nonempty data line that fails the layout is counted in the info window.
+
+- NMEA-0183 solution files (`$GP`/`$GN` `GGA`, `RMC`, `ZDA`) are also supported, including sub-second `GGA` epochs.
+  A file without a recognised MRTKLIB text heading that contains a valid `GGA`, `RMC` or `ZDA` sentence is read as NMEA; if a recognised text heading is present, text mode wins.
+  Checksums, printable ASCII, clocks, dates and coordinates are validated; invalid `$GP`/`$GN` sentences are counted as malformed.
+  Ellipsoidal height is computed as `altitude + geoid` (missing geoid separation defaults to `0`), and `GGA` quality indicators map to RTKLIB/MRTKLIB `Q` (`1→5`, `2→4`, `3→6`, `4→1`, `5→2`, `6→7`, others `→0`); a valid `GGA` with quality `0` (no fix) is ignored, even with coordinates.
+  Dates come from `RMC`/`ZDA` assuming chronological logs with midnight-rollover tracking (5-minute delay window around midnight and 50 ms clock-rounding tolerance; severely out-of-order dated references are out of scope); when no `RMC`/`ZDA` date is present, the most recent UTC date not after the system clock is inferred with a warning.
+  Out-of-order epochs are skipped with a warning; duplicate UTC timestamps prefer `GN` over `GP` and later lines for the same talker, and UTC timestamps are converted to GPST with the built-in leap-second table.
 - Times are held in GPST, as RTKPLOT does.
   UTC files are converted to GPST when read, and JST files to UTC by subtracting 9 h first; MRTKLIB shifts UTC/JST before formatting both calendar and week/TOW (`src/pos/mrtk_sol.c:1797–1813`), so the shift is undone for both.
   A file that needed conversion shows a warning.
