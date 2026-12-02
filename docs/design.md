@@ -476,22 +476,23 @@ Events missed while disconnected cannot be recovered; to record solutions, use t
   Output view buttons are outside this slice.
 - Signal Mask is reachable from Options.
   Its 116 checkboxes use the RINEX 4.02 code set and frequency rows specified in the layout contract, restricted by MRTKLIB's observation-code table.
-  Galileo E5(a+b) I is labelled `8I` (RINEX) and sent as `EL8L` (MRTKLIB), as RTKCONV does.
-  This mapping is provisional because MRTKLIB may change its string; it lives only in `Group::token`.
+  Each checkbox sends its label as the token, including Galileo E5(a+b) I as `EL8I`.
+  This needs MRTKLIB with h-shiono/MRTKLIB#550: before it, MRTKLIB spelled that code `8L` and its mask parser skipped `EL8I` without a message.
   All choices remain selectable independently of systems and frequencies: MRTKLIB combines those filters with RINEX-version eligibility and available observations.
   The mask has its own draft; OK applies to the Options draft, Cancel discards it, and cancelling Options also discards an accepted mask draft.
   Set All and Unset All are separate buttons, affecting every checkbox.
 - Every mask checkbox is initially selected, including for older JSON settings without a mask field.
   If all displayed codes are selected, omit `-nomask`, preserving MRTKLIB's default of all signals.
-  Otherwise pass exactly one comma-separated list of unchecked tokens with `-nomask`, such as `GL1C,EL8L`.
+  Otherwise pass exactly one comma-separated list of unchecked tokens with `-nomask`, such as `GL1C,EL8I`.
   Unlike `-mask`, which first clears all systems, `-nomask` changes only those codes, so codes MRTKLIB can output but the dialog does not show retain their defaults.
   Preview and execution use the same command value.
   An empty selection is refused with a message.
   The JSON options persist `signal_mask` as an object with an `unchecked` array of backend code tokens, rather than checkbox indices; ordering changes cannot shift the user's exclusions.
-  Older seven-array masks migrate against a frozen copy of the old 108-code table, including its `8L` token.
+  Older seven-array masks migrate against a frozen copy of the old 108-code table; its Galileo E5(a+b) I entry, then MRTKLIB's `8L`, migrates to `EL8I`.
   Newly offered codes remain checked, and removed old codes that were checked are dropped silently.
   An unchecked token no longer offered, or an invalid old array shape, rejects the settings file with the normal settings warning in Conv's message area and stderr, leaving the source file intact.
   This reports an exclusion that cannot be preserved instead of silently converting it into a different selection.
+  A saved `EL8L` exclusion from before h-shiono/MRTKLIB#550 is rejected this way: no token is renamed on load.
 - Output rows fill the available width with browse buttons at the right.
   Option labels and edits use aligned columns and left-aligned labels.
   Every conversion combo allows enough popup height for all its choices at the initial window size.

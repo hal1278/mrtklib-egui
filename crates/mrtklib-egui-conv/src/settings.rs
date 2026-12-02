@@ -355,7 +355,7 @@ mod tests {
         // Frozen old 108-code shape, with indices taken from that old table.
         let mut values = [21, 13, 19, 19, 4, 24, 8].map(|count| vec![true; count]);
         values[0][1] = false; // GL1P
-        values[2][16] = false; // EL8L (displayed as 8I now)
+        values[2][16] = false; // EL8I (MRTKLIB 8L then)
         values[5][3] = false; // CL6I
         let mut json = serde_json::json!({
             "input":"retained.ubx", "options":{"version":"2.12", "signal_mask":values}
@@ -372,14 +372,14 @@ mod tests {
                 .exclude_list()
                 .unwrap()
                 .unwrap(),
-            "GL1P,EL8L,CL6I"
+            "GL1P,EL8I,CL6I"
         );
         save(&path, &settings).unwrap();
         let saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(
             saved["options"]["signal_mask"],
-            serde_json::json!({"unchecked":["CL6I","EL8L","GL1P"]})
+            serde_json::json!({"unchecked":["CL6I","EL8I","GL1P"]})
         );
         assert_eq!(load(&path), (settings, None));
         for (index, token) in [(12, "CL1A"), (13, "CL1N"), (23, "CL6A")] {
