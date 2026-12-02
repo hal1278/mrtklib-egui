@@ -239,12 +239,12 @@ mod tests {
         s.options.signal_mask.set_checked(&GROUPS[2], "8I", false);
         s.options.signal_mask.set_checked(&GROUPS[5], "9X", false);
         let args = argv(&s);
-        assert_eq!(values(&args, "-nomask"), ["GL1C,EL8L,IL9X"]);
+        assert_eq!(values(&args, "-nomask"), ["GL1C,EL8I,IL9X"]);
         assert!(values(&args, "-mask").is_empty());
         let prepared = build(&s, &std::env::temp_dir().join("mrtk"), None).unwrap();
         let preview = prepared.command.preview();
         assert!(preview.contains("-nomask"));
-        assert!(preview.contains("GL1C,EL8L,IL9X"));
+        assert!(preview.contains("GL1C,EL8I,IL9X"));
     }
 
     #[test]

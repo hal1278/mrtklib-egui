@@ -12,14 +12,6 @@ pub(crate) struct Group {
 }
 impl Group {
     pub fn token(&self, code: &str) -> String {
-        // RINEX Galileo E5(a+b) I is 8I; MRTKLIB obscodes calls code 37 8L.
-        // RTKCONV does the same. This mapping is provisional: MRTKLIB may
-        // change its string later, so keep the translation in this one place.
-        let code = if self.system == "E" && code == "8I" {
-            "8L"
-        } else {
-            code
-        };
         format!("{}L{code}", self.system)
     }
     fn tokens(&self) -> impl Iterator<Item = String> + '_ {
@@ -103,7 +95,7 @@ pub(crate) const GROUPS: [Group; 7] = [
 ];
 
 // Frozen pre-RINEX-4.02 table: legacy booleans were indexed in this exact order.
-// These are MRTKLIB strings (including 8L), not the current RINEX display labels.
+// Galileo index 16 is code 37, E5(a+b) I: MRTKLIB then spelled it 8L, now 8I.
 const LEGACY_CODES: [(&str, &[&str]); 7] = [
     (
         "G",
@@ -122,7 +114,7 @@ const LEGACY_CODES: [(&str, &[&str]); 7] = [
         "E",
         &[
             "1C", "1A", "1B", "1X", "1Z", "5I", "5Q", "5X", "7I", "7Q", "7X", "6A", "6B", "6C",
-            "6X", "6Z", "8L", "8Q", "8X",
+            "6X", "6Z", "8I", "8Q", "8X",
         ],
     ),
     (
@@ -305,8 +297,8 @@ mod tests {
         }
         let tokens: BTreeSet<_> = GROUPS.iter().flat_map(Group::tokens).collect();
         assert_eq!(tokens.len(), 116);
-        assert!(tokens.contains("EL8L"));
-        assert!(!tokens.contains("EL8I"));
+        assert!(tokens.contains("EL8I"));
+        assert!(!tokens.contains("EL8L"));
         for omitted in ["GL1R", "GL2R", "CL1A", "CL1N", "CL6A"] {
             assert!(!tokens.contains(omitted));
         }
@@ -319,7 +311,7 @@ mod tests {
         mask.set_checked(&GROUPS[0], "1C", false);
         mask.set_checked(&GROUPS[2], "8I", false);
         mask.set_checked(&GROUPS[5], "9X", false);
-        assert_eq!(mask.exclude_list().unwrap().unwrap(), "GL1C,EL8L,IL9X");
+        assert_eq!(mask.exclude_list().unwrap().unwrap(), "GL1C,EL8I,IL9X");
         mask.set_all(false);
         assert!(mask.exclude_list().unwrap_err().contains("at least one"));
         mask.set_all(true);
@@ -338,11 +330,11 @@ mod tests {
     fn legacy_indices_migrate_by_token_including_reordered_and_new_codes() {
         let mut values = LEGACY_CODES.map(|(_, codes)| vec![true; codes.len()]);
         values[0][1] = false; // old GPS 1P, now column 5
-        values[2][16] = false; // old Galileo 8L, now labelled 8I
+        values[2][16] = false; // old Galileo code 37, MRTKLIB 8L then
         values[5][3] = false; // old BDS 6I, moved to the last frequency
         let mask: SignalMask =
             serde_json::from_value(serde_json::to_value(values).unwrap()).unwrap();
-        assert_eq!(mask.exclude_list().unwrap().unwrap(), "GL1P,EL8L,CL6I");
+        assert_eq!(mask.exclude_list().unwrap().unwrap(), "GL1P,EL8I,CL6I");
         assert!(mask.checked(&GROUPS[0], "1X"));
         assert!(mask.checked(&GROUPS[3], "1E"));
         assert!(mask.checked(&GROUPS[4], "1S"));
@@ -350,7 +342,7 @@ mod tests {
         let saved = serde_json::to_value(&mask).unwrap();
         assert_eq!(
             saved,
-            serde_json::json!({"unchecked":["CL6I", "EL8L", "GL1P"]})
+            serde_json::json!({"unchecked":["CL6I", "EL8I", "GL1P"]})
         );
         assert_eq!(serde_json::from_value::<SignalMask>(saved).unwrap(), mask);
     }
@@ -372,7 +364,7 @@ mod tests {
         }
         for json in [
             r#"{"unchecked":["GL1R"]}"#,
-            r#"{"unchecked":["EL8I"]}"#,
+            r#"{"unchecked":["EL8L"]}"#,
             "[[],[],[],[],[],[],[]]",
         ] {
             assert!(serde_json::from_str::<SignalMask>(json).is_err());
